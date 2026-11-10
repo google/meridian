@@ -359,9 +359,18 @@ experiments usually span both sections.
         `hill_before_adstock` (default `False`) in `ModelSpec`, and caution when
         extrapolating beyond observed media ranges.)
     *   `https://developers.google.com/meridian/docs/advanced-modeling/set-adstock-decay-spec-parameter`
-        (Explains how to configure `adstock_decay_spec` (geometric or binomial).
-        Geometric is best for short-lived effects, binomial for long-lived
-        effects. Discusses customizing the alpha prior to control decay rate.)
+        (Explains configuring `adstock_decay_spec` (`'geometric'` or
+        `'binomial'`, global or per-channel dict) in `ModelSpec`. Recommends
+        geometric decay for short-lived effects (`max_lag` 2-10) and binomial
+        decay (`max_lag` 4-20) for effects persisting into the latter half of
+        the window. Covers decay rate (`alpha`) priors (uninformative
+        `Uniform(0, 1)` default, or `Beta` priors parameterized for faster or
+        slower decay), checking curves with `MediaEffects.plot_adstock_decay`,
+        disabling lagged effects (`alpha = 0`) with `Deterministic(0.0)` on
+        `alpha_m`, `alpha_om`, `alpha_rf`, or `alpha_orf` in `PriorDistribution`
+        or per-channel `Uniform(0, 1e-9)` (including
+        `IndependentMultivariateDistribution`), and custom binomial priors via
+        `adstock_hill.transform_non_negative_reals_distribution`.)
     *   `https://developers.google.com/meridian/docs/advanced-modeling/set-max-lag-parameter`
         (Explains tradeoffs and practical advice for setting `max_lag` ($L$).
         Recommendations: 2-10 periods for geometric decay, 4-20 periods for
@@ -481,16 +490,18 @@ experiments usually span both sections.
         priors rather than allowing a negative baseline. Includes a mathematical
         appendix.)
     *   `https://developers.google.com/meridian/docs/advanced-modeling/full-funnel`
-        (Explains full-funnel MMM, a two-stage approach that resolves the
-        mediator-confounder dilemma for brand equity variables such as Branded
-        Google Query Volume (bGQV): Stage 1 models brand marketing (TV, video,
-        PR) driving brand equity; Stage 2 models brand equity plus all marketing
-        driving the KPI. Including bGQV as a control under-credits brand
-        channels, excluding it over-credits lower-funnel channels like paid
-        search. The indirect effect is propagated into ROI, mROI, response
-        curves and budget optimization using `AnalyzerFullFunnel`. Covers when
-        to prefer single-stage MMM, compounded adstock decay across `max_lag` of
-        both stages, and the generic framework for any brand health metric.)
+        (Explains two-stage full-funnel MMM resolving the mediator-confounder
+        dilemma for variables like Branded Google Query Volume (bGQV): Stage 1
+        models brand marketing driving brand equity; Stage 2 includes it as
+        `organic_media` with all marketing driving KPI. Notebook-defined
+        `AnalyzerFullFunnel` combines indirect and remaining effects into ROI,
+        mROI, response curves, budget optimization, and
+        `negative_baseline_probability()`. Covers full-funnel versus
+        single-stage criteria (`ModelReviewer`), non-chained mediators, priors
+        and calibration (Stage 1 contribution priors, indexed GQV caveat, Stage
+        2 remaining-effect `CalibrationBuilder` adjustments, and Stage 2
+        `contribution_om` priors), compounded adstock (`max_lag`,
+        `adstock_decay_spec`), and lag-0 Stage 2 mediators.)
 
 *   **Model Fitting & Execution:**
 
