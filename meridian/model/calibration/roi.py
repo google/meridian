@@ -22,8 +22,8 @@ import datetime
 from meridian import backend
 from meridian import constants as meridian_constants
 from meridian.model import adstock_hill
-from meridian.model.calibration import base
 from meridian.model.calibration import constants as calibration_constants
+from meridian.model.calibration import experiments
 import numpy as np
 from scipy import special
 from scipy import stats
@@ -263,7 +263,7 @@ def _get_duration_adjustment_and_scaling(
 
 
 def _get_adjusted_mean_and_std(
-    cfg: base.CalibrationData,
+    cfg: experiments.CalibrationData,
     *,
     gamma: float,
     tau: float,
@@ -942,7 +942,7 @@ def _merge_distributions(
 
 
 def get_calibrated_roi_prior(
-    calibration_data: Sequence[base.CalibrationData],
+    calibration_data: Sequence[experiments.CalibrationData],
     *,
     channel_name: str,
     total_channel_spend: float,
@@ -953,7 +953,7 @@ def get_calibrated_roi_prior(
     interval_days: int,
     model_duration_days: int,
     baseline_prior: backend.tfd.Distribution | None = None,
-) -> tuple[backend.tfd.Distribution, base.CalibrationOutput]:
+) -> tuple[backend.tfd.Distribution, experiments.CalibrationOutput]:
   """Calculates the calibrated ROI prior from one or more experiment results.
 
   This function aggregates incrementality experiment results from one or more
@@ -985,8 +985,9 @@ def get_calibrated_roi_prior(
     A tuple of (calibrated_prior, calibration_output), where:
       - calibrated_prior: A `tfd.Distribution` representing the calibrated ROI
         prior.
-      - calibration_output: A `base.CalibrationOutput` object containing output
-        diagnostics, baseline prior, and calibrated experiments.
+      - calibration_output: A
+        `meridian.model.calibration.base.CalibrationOutput` object containing
+        output diagnostics, baseline prior, and calibrated experiments.
 
   Raises:
     ValueError: If any of the following are true:
@@ -1037,10 +1038,10 @@ def get_calibrated_roi_prior(
     means_and_stds.append((m_adj, s_adj))
 
     calibrated_experiments.append(
-        base.CalibratedExperiment(
+        experiments.CalibratedExperiment(
             source_type=cfg.source_type,
             raw_experiment_result=cfg.experiment_result,
-            adjusted_experiment_result=base.ExperimentResult(
+            adjusted_experiment_result=experiments.ExperimentResult(
                 point_estimate=m_adj,
                 standard_error=s_adj,
             ),
@@ -1063,7 +1064,7 @@ def get_calibrated_roi_prior(
   )
 
   # Contains calibration diagnostics information.
-  calibration_output = base.CalibrationOutput(
+  calibration_output = experiments.CalibrationOutput(
       channel_name=channel_name,
       experiments=calibrated_experiments,
       baseline_prior=baseline_prior,
