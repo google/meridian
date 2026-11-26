@@ -2106,6 +2106,14 @@ class PriorDistributionTest(test_utils.MeridianTestCase):
           get_b=lambda: backend.tfd.HalfNormal(backend.np_float_dtype(5.0)),
           expected_result=False,
       ),
+      dict(
+          testcase_name='different_batch_shape_same_values',
+          get_a=lambda: backend.tfd.HalfNormal(
+              np.array([0.5, 0.5], dtype=backend.np_float_dtype)
+          ),
+          get_b=lambda: backend.tfd.HalfNormal(backend.np_float_dtype(0.5)),
+          expected_result=False,
+      ),
   )
   def test_distributions_are_equal(
       self,
@@ -2586,14 +2594,9 @@ class PriorDistributionTest(test_utils.MeridianTestCase):
     self.assertEqual(getattr(priors, param_name), dist)
 
 
-_PriorDistributionWithChangepoints = (
-    prior_distribution._PriorDistributionWithChangepoints  # pylint: disable=protected-access
-)
+class PriorDistributionChangepointPriorsTest(test_utils.MeridianTestCase):
 
-
-class PriorDistributionWithChangepointsTest(test_utils.MeridianTestCase):
-
-  def _broadcast(self, prior, n_changepoint_media_channels, **kwargs):
+  def _broadcast(self, prior, **kwargs):
     return prior.broadcast(
         n_geos=_N_GEOS,
         n_media_channels=_N_MEDIA_CHANNELS,
@@ -2608,83 +2611,77 @@ class PriorDistributionWithChangepointsTest(test_utils.MeridianTestCase):
         set_total_media_contribution_prior=False,
         kpi=1.0,
         total_spend=np.array([]),
-        n_changepoint_media_channels=n_changepoint_media_channels,
         **kwargs,
     )
 
-  def test_prior_distribution_has_no_zeta_fields(self):
+  def test_zeta_priors_are_the_last_fields(self):
     names = [
         f.name for f in dataclasses.fields(prior_distribution.PriorDistribution)
     ]
-    self.assertNotIn(c.ZETA_M, names)
-    self.assertNotIn(c.ZETA_RF, names)
+    self.assertEqual(names[-2:], [c.ZETA_M, c.ZETA_RF])
 
   def test_default_zeta_priors(self):
-    prior = _PriorDistributionWithChangepoints()
+    prior = prior_distribution.PriorDistribution()
     for name in (c.ZETA_M, c.ZETA_RF):
       zeta = getattr(prior, name)
       self.assertIsInstance(zeta, backend.tfd.HalfNormal)
       test_utils.assert_allclose(zeta.scale, 0.5)
       self.assertEqual(zeta.name, name)
 
-  def test_negative_zeta_support_raises(self):
-    with self.assertRaisesRegex(ValueError, 'zeta_m was assigned a prior'):
-      _PriorDistributionWithChangepoints(
-          zeta_m=backend.tfd.Normal(
+  @parameterized.parameters(c.ZETA_M, c.ZETA_RF)
+  def test_negative_zeta_support_raises(self, name):
+    with self.assertRaisesRegex(ValueError, f'{name} was assigned a prior'):
+      prior_distribution.PriorDistribution(**{
+          name: backend.tfd.Normal(
               backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)
           )
-      )
-
-  def test_from_prior_keeps_the_other_priors(self):
-    roi_m = backend.tfd.LogNormal(
-        backend.np_float_dtype(0.1), backend.np_float_dtype(0.5)
-    )
-    prior = _PriorDistributionWithChangepoints.from_prior(
-        prior_distribution.PriorDistribution(roi_m=roi_m)
-    )
-    self.assertIsInstance(prior, _PriorDistributionWithChangepoints)
-    self.assertIs(prior.roi_m, roi_m)
-    self.assertIsInstance(prior.zeta_m, backend.tfd.HalfNormal)
-
-  def test_from_prior_returns_a_prior_with_changepoints_unchanged(self):
-    prior = _PriorDistributionWithChangepoints()
-    self.assertIs(_PriorDistributionWithChangepoints.from_prior(prior), prior)
+      })
 
   def test_broadcast_shapes(self):
     zeta_m = backend.tfd.HalfNormal(
         np.array([0.3, 0.6], dtype=backend.np_float_dtype)
     )
     broadcast = self._broadcast(
-        _PriorDistributionWithChangepoints(zeta_m=zeta_m),
+        prior_distribution.PriorDistribution(zeta_m=zeta_m),
         n_changepoint_media_channels=2,
         n_changepoint_rf_channels=1,
     )
-    self.assertIsInstance(broadcast, _PriorDistributionWithChangepoints)
     self.assertEqual(broadcast.zeta_m.batch_shape, (2,))
     self.assertEqual(broadcast.zeta_rf.batch_shape, (1,))
     self.assertEqual(broadcast.roi_m.batch_shape, (_N_MEDIA_CHANNELS,))
     test_utils.assert_allclose(broadcast.zeta_m.distribution.scale, [0.3, 0.6])
+    test_utils.assert_allclose(broadcast.zeta_rf.distribution.scale, 0.5)
 
-  def test_broadcast_matches_prior_distribution(self):
-    expected = prior_distribution.PriorDistribution().broadcast(
-        n_geos=_N_GEOS,
-        n_media_channels=_N_MEDIA_CHANNELS,
-        n_rf_channels=_N_RF_CHANNELS,
-        n_organic_media_channels=_N_ORGANIC_MEDIA_CHANNELS,
-        n_organic_rf_channels=_N_ORGANIC_RF_CHANNELS,
-        n_controls=_N_CONTROLS,
-        n_non_media_channels=_N_NON_MEDIA_CHANNELS,
-        unique_sigma_for_each_geo=False,
-        n_knots=_N_KNOTS,
-        is_national=False,
-        set_total_media_contribution_prior=False,
-        kpi=1.0,
-        total_spend=np.array([]),
-    )
+  def test_broadcast_to_no_channels_with_changepoints(self):
     broadcast = self._broadcast(
-        _PriorDistributionWithChangepoints(), n_changepoint_media_channels=1
+        prior_distribution.PriorDistribution(),
+        n_changepoint_media_channels=1,
+        n_changepoint_rf_channels=0,
+    )
+    self.assertEqual(broadcast.zeta_m.batch_shape, (1,))
+    self.assertEqual(broadcast.zeta_rf.batch_shape, (0,))
+
+  def test_broadcast_without_changepoints_keeps_the_zeta_priors(self):
+    # A custom prior whose length matches no number of channels: without
+    # changepoints, it isn't broadcast or checked.
+    zeta_m = backend.tfd.HalfNormal(
+        np.array([0.3, 0.6], dtype=backend.np_float_dtype)
+    )
+    prior = prior_distribution.PriorDistribution(zeta_m=zeta_m)
+    broadcast = self._broadcast(prior)
+    self.assertIs(broadcast.zeta_m, zeta_m)
+    self.assertIs(broadcast.zeta_rf, prior.zeta_rf)
+
+  def test_broadcast_of_the_other_priors_ignores_changepoints(self):
+    expected = self._broadcast(prior_distribution.PriorDistribution())
+    broadcast = self._broadcast(
+        prior_distribution.PriorDistribution(),
+        n_changepoint_media_channels=1,
+        n_changepoint_rf_channels=0,
     )
     for field in dataclasses.fields(prior_distribution.PriorDistribution):
+      if field.name in c.CHANGEPOINT_PRIOR_PARAMETERS:
+        continue
       self.assertTrue(
           prior_distribution.distributions_are_equal(
               getattr(broadcast, field.name), getattr(expected, field.name)
@@ -2692,18 +2689,45 @@ class PriorDistributionWithChangepointsTest(test_utils.MeridianTestCase):
           msg=field.name,
       )
 
-  def test_broadcast_custom_zeta_length_mismatch_raises(self):
-    prior = _PriorDistributionWithChangepoints(
-        zeta_m=backend.tfd.HalfNormal(
+  @parameterized.named_parameters(
+      ('media', c.ZETA_M, 'media', dict(n_changepoint_media_channels=3)),
+      ('rf', c.ZETA_RF, 'RF', dict(n_changepoint_rf_channels=3)),
+  )
+  def test_broadcast_custom_zeta_length_mismatch_raises(
+      self, name, channel_type, n_channels
+  ):
+    prior = prior_distribution.PriorDistribution(**{
+        name: backend.tfd.HalfNormal(
             np.array([0.3, 0.6], dtype=backend.np_float_dtype)
         )
-    )
+    })
     with self.assertRaisesRegex(
         ValueError,
-        r'Custom priors length \(2\) of `zeta_m` must match the number of'
-        r' media channels with changepoints \(3\)',
+        rf'Custom priors length \(2\) of `{name}` must match the number of'
+        rf' {channel_type} channels with changepoints \(3\)',
     ):
-      self._broadcast(prior, n_changepoint_media_channels=3)
+      self._broadcast(prior, **n_channels)
+
+  def test_setstate_fills_priors_added_after_pickling(self):
+    prior = prior_distribution.PriorDistribution(
+        zeta_m=backend.tfd.HalfNormal(backend.np_float_dtype(0.3))
+    )
+    # The state of a prior that was pickled before the zeta priors were added.
+    state = prior.__getstate__()
+    del state[c.ZETA_M]
+    del state[c.ZETA_RF]
+    restored = prior_distribution.PriorDistribution.__new__(
+        prior_distribution.PriorDistribution
+    )
+    restored.__setstate__(state)
+    default = prior_distribution.PriorDistribution()
+    for field in dataclasses.fields(prior_distribution.PriorDistribution):
+      self.assertTrue(
+          prior_distribution.distributions_are_equal(
+              getattr(restored, field.name), getattr(default, field.name)
+          ),
+          msg=field.name,
+      )
 
 
 class TestIndependentMultivariateDistribution(test_utils.MeridianTestCase):

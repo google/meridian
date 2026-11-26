@@ -34,6 +34,7 @@ from meridian.data import time_coordinates as tc
 from meridian.model import context
 from meridian.model import knots
 from meridian.model import model
+from meridian.model import spec
 from meridian.templates import formatter
 import numpy as np
 import pandas as pd
@@ -441,6 +442,226 @@ class ModelDiagnosticsTest(parameterized.TestCase):
     plot = self.model_diagnostics.plot_rhat_boxplot()
     self.assertEqual(plot.title.text, summary_text.RHAT_BOXPLOT_TITLE)
     self.assertEqual(plot.config.axis.to_dict(), formatter.TEXT_CONFIG)
+
+
+def _sample_prior_as_posterior(meridian: model.Meridian) -> model.Meridian:
+  """Samples the prior of `meridian` and reuses the draws as its posterior.
+
+  Posterior sampling gives NaN to the same channels as prior sampling, so the
+  prior draws can stand in for posterior draws.
+
+  Args:
+    meridian: A model that has no prior or posterior draws.
+
+  Returns:
+    The same model, with prior and posterior draws.
+  """
+  meridian.sample_prior(n_draws=20, seed=0)
+  meridian.inference_data.add_groups(posterior=meridian.inference_data[c.PRIOR])
+  return meridian
+
+
+class ModelDiagnosticsMixedPriorTypesTest(parameterized.TestCase):
+  """Tests the prior and posterior chart when channels differ in prior type."""
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls.input_data = data_test_utils.sample_input_data_revenue(
+        n_geos=2,
+        n_times=12,
+        n_media_times=14,
+        n_controls=1,
+        n_media_channels=3,
+        n_rf_channels=2,
+        seed=0,
+    )
+    paid_channels = cls.input_data.get_all_paid_channels().tolist()
+    cls.media_channels = paid_channels[:3]
+    cls.rf_channels = paid_channels[3:]
+    cls.dates = cls.input_data.time.values.tolist()
+    # The first media channel and the first RF channel have a changepoint and an
+    # mROI prior. The other channels keep the default ROI prior.
+    cls.meridian = _sample_prior_as_posterior(
+        model.Meridian(
+            input_data=cls.input_data,
+            model_spec=spec.ModelSpec(
+                # Each channel gets its own date, since the model warns about
+                # changepoints that two channels share.
+                changepoints={
+                    cls.media_channels[0]: [cls.dates[4]],
+                    cls.rf_channels[0]: [cls.dates[6]],
+                },
+                knots=1,
+                changepoint_media_prior_type=c.TREATMENT_PRIOR_TYPE_MROI,
+                changepoint_rf_prior_type=c.TREATMENT_PRIOR_TYPE_MROI,
+            ),
+        )
+    )
+    cls.model_diagnostics = visualizer.ModelDiagnostics(cls.meridian)
+    cls.channels_with_prior = {
+        c.ROI_M: cls.media_channels[1:],
+        c.MROI_M: cls.media_channels[:1],
+        c.ROI_RF: cls.rf_channels[1:],
+        c.MROI_RF: cls.rf_channels[:1],
+    }
+
+  @parameterized.named_parameters(
+      ("roi_m", c.ROI_M, c.MEDIA_CHANNEL),
+      ("mroi_m", c.MROI_M, c.MEDIA_CHANNEL),
+      ("roi_rf", c.ROI_RF, c.RF_CHANNEL),
+      ("mroi_rf", c.MROI_RF, c.RF_CHANNEL),
+  )
+  def test_distribution_plots_only_channels_with_a_prior_on_the_parameter(
+      self, parameter: str, channel_dim: str
+  ):
+    expected_channels = self.channels_with_prior[parameter]
+    # The channels without a prior on the parameter have only NaN draws.
+    has_draws = (
+        self.meridian.inference_data[c.POSTERIOR][parameter]
+        .notnull()
+        .any(dim=(c.CHAIN, c.DRAW))
+    )
+    self.assertEqual(
+        has_draws[channel_dim].values[has_draws.values].tolist(),
+        expected_channels,
+    )
+
+    plot = self.model_diagnostics.plot_prior_and_posterior_distribution(
+        parameter
+    )
+
+    data = plot.data
+    assert isinstance(data, pd.DataFrame)
+    self.assertEqual(data[channel_dim].unique().tolist(), expected_channels)
+    self.assertFalse(data[parameter].isna().any())
+    self.assertEqual(
+        data[c.DISTRIBUTION].unique().tolist(), [c.PRIOR, c.POSTERIOR]
+    )
+
+  @parameterized.named_parameters(
+      ("beta_m", c.BETA_M),
+      ("alpha_m", c.ALPHA_M),
+  )
+  def test_distribution_plots_all_channels_for_other_parameters(
+      self, parameter: str
+  ):
+    plot = self.model_diagnostics.plot_prior_and_posterior_distribution(
+        parameter
+    )
+
+    data = plot.data
+    assert isinstance(data, pd.DataFrame)
+    self.assertEqual(
+        data[c.MEDIA_CHANNEL].unique().tolist(), self.media_channels
+    )
+    self.assertFalse(data[parameter].isna().any())
+
+  def test_distribution_keeps_nan_draws_of_channels_with_a_prior(self):
+    # NaN draws of a channel that has a prior on the parameter show a sampling
+    # problem, so the chart must not hide them.
+    nan_channel = self.media_channels[1]
+    posterior = self.meridian.inference_data[c.POSTERIOR].copy(deep=True)
+    posterior[c.ROI_M].loc[{c.MEDIA_CHANNEL: nan_channel}] = np.nan
+    inference_data = az.InferenceData(
+        prior=self.meridian.inference_data[c.PRIOR], posterior=posterior
+    )
+    with mock.patch.object(
+        model.Meridian,
+        "inference_data",
+        new_callable=mock.PropertyMock,
+        return_value=inference_data,
+    ):
+      plot = self.model_diagnostics.plot_prior_and_posterior_distribution(
+          c.ROI_M
+      )
+
+    data = plot.data
+    assert isinstance(data, pd.DataFrame)
+    self.assertEqual(
+        data[c.MEDIA_CHANNEL].unique().tolist(), self.media_channels[1:]
+    )
+    is_nan_draw = (data[c.MEDIA_CHANNEL] == nan_channel) & (
+        data[c.DISTRIBUTION] == c.POSTERIOR
+    )
+    self.assertTrue(data.loc[is_nan_draw, c.ROI_M].isna().all())
+    self.assertFalse(data.loc[~is_nan_draw, c.ROI_M].isna().any())
+
+  def test_distribution_plots_all_channels_for_coefficient_parameter(self):
+    # The first media channel has a coefficient prior and the others have an ROI
+    # prior, but `beta_m` has draws for all of them.
+    meridian = _sample_prior_as_posterior(
+        model.Meridian(
+            input_data=self.input_data,
+            model_spec=spec.ModelSpec(
+                changepoints={self.media_channels[0]: [self.dates[4]]},
+                knots=1,
+                changepoint_media_prior_type=c.TREATMENT_PRIOR_TYPE_COEFFICIENT,
+            ),
+        )
+    )
+    model_diagnostics = visualizer.ModelDiagnostics(meridian)
+
+    beta_plot = model_diagnostics.plot_prior_and_posterior_distribution(
+        c.BETA_M
+    )
+    roi_plot = model_diagnostics.plot_prior_and_posterior_distribution(c.ROI_M)
+
+    beta_data = beta_plot.data
+    roi_data = roi_plot.data
+    assert isinstance(beta_data, pd.DataFrame)
+    assert isinstance(roi_data, pd.DataFrame)
+    self.assertEqual(
+        beta_data[c.MEDIA_CHANNEL].unique().tolist(), self.media_channels
+    )
+    self.assertFalse(beta_data[c.BETA_M].isna().any())
+    self.assertEqual(
+        roi_data[c.MEDIA_CHANNEL].unique().tolist(), self.media_channels[1:]
+    )
+    self.assertFalse(roi_data[c.ROI_M].isna().any())
+
+  def test_distribution_plots_all_channels_when_no_channel_has_the_prior(self):
+    # Draws of a parameter that no channel has a prior on don't match the
+    # model, so the chart keeps all channels.
+    with mock.patch.object(
+        context.ModelContext,
+        "_channels_using_prior_type",
+        autospec=True,
+        return_value=np.zeros(len(self.media_channels), dtype=bool),
+    ):
+      plot = self.model_diagnostics.plot_prior_and_posterior_distribution(
+          c.ROI_M
+      )
+
+    data = plot.data
+    assert isinstance(data, pd.DataFrame)
+    self.assertEqual(
+        data[c.MEDIA_CHANNEL].unique().tolist(), self.media_channels
+    )
+
+  def test_distribution_plots_all_channels_when_they_share_a_prior_type(self):
+    # With the default changepoint prior types, every paid media channel has an
+    # ROI prior.
+    meridian = _sample_prior_as_posterior(
+        model.Meridian(
+            input_data=self.input_data,
+            model_spec=spec.ModelSpec(
+                changepoints={self.media_channels[0]: [self.dates[4]]},
+                knots=1,
+            ),
+        )
+    )
+
+    plot = visualizer.ModelDiagnostics(
+        meridian
+    ).plot_prior_and_posterior_distribution(c.ROI_M)
+
+    data = plot.data
+    assert isinstance(data, pd.DataFrame)
+    self.assertEqual(
+        data[c.MEDIA_CHANNEL].unique().tolist(), self.media_channels
+    )
+    self.assertFalse(data[c.ROI_M].isna().any())
 
 
 def _get_knot_layers(plot: alt.Chart) -> list[alt.Chart]:
@@ -3533,7 +3754,7 @@ class MediaSummaryRoiOverTimeTest(absltest.TestCase):
         self.meridian, selected_times=["2024-01-08"]
     )
 
-    chart = media_summary._plot_roi_over_time()
+    chart = media_summary.plot_roi_over_time()
 
     self.assertIsInstance(chart, alt.FacetChart)
     data = chart.data
@@ -3547,13 +3768,13 @@ class MediaSummaryRoiOverTimeTest(absltest.TestCase):
         ),
     )
     self.assertEqual(data[c.CHANNEL].unique().tolist(), ["youtube", "tv"])
-    spec = chart.to_dict()
+    chart_spec = chart.to_dict()
     self.assertEqual(
-        spec["title"]["text"],
+        chart_spec["title"]["text"],
         "ROI by changepoint-defined time interval with 90% credible interval",
     )
-    self.assertEqual(spec["facet"]["row"]["sort"], ["youtube", "tv"])
-    credible_intervals, steps = spec["spec"]["layer"]
+    self.assertEqual(chart_spec["facet"]["row"]["sort"], ["youtube", "tv"])
+    credible_intervals, steps = chart_spec["spec"]["layer"]
     self.assertEqual(steps["encoding"]["y"]["field"], c.MEAN)
     for layer in (credible_intervals, steps):
       self.assertEqual(layer["encoding"]["y"]["title"], "ROI")
@@ -3569,7 +3790,7 @@ class MediaSummaryRoiOverTimeTest(absltest.TestCase):
     self.meridian.model_context.input_data.revenue_per_kpi = None
     media_summary = visualizer.MediaSummary(self.meridian, confidence_level=0.8)
 
-    chart = media_summary._plot_roi_over_time()
+    chart = media_summary.plot_roi_over_time()
 
     self.roi_by_interval.assert_called_once_with(
         mock.ANY, use_kpi=True, confidence_level=0.8
