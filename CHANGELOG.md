@@ -23,6 +23,15 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Fix the `ModelReviewer` convergence check passing models whose convergence
+    can't be assessed. When the posterior has fewer than 2 chains or fewer than
+    2 draws per chain, the check now returns the new
+    `ConvergenceCases.NOT_ASSESSED` case, so the review fails with a health
+    score of 0 and skips the other checks, as it does for `NOT_CONVERGED`.
+    `Meridian.sample_posterior()` warns when called with fewer than 2 chains or
+    with `n_keep` below 2, and `MeridianSerde` no longer records
+    `convergence = True` for such posteriors.
+
 ## [2.2.2] - 2026-11-25
 
 *   Add a marginal cost per incremental KPI (`mcpik`) metric to
