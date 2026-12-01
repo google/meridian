@@ -26,14 +26,18 @@ from meridian import backend
 from meridian import constants
 from meridian.data import input_data
 from meridian.data import time_coordinates as tc
+from meridian.model import context as model_context
+from meridian.model import spec as model_spec
 from meridian.model.calibration import base
 from meridian.model.calibration import constants as calibration_constants
+from meridian.model.calibration import response_curve
 from meridian.model.calibration.adapters import experiment as experiment_adapter
 from meridian.model.calibration.adapters import meridian_geox as geox_adapter
 import numpy as np
 
 __all__ = [
     "CalibrationBuilder",
+    "ResponseCurveCalibrationBuilder",
 ]
 
 
@@ -52,6 +56,7 @@ _Floats = float | Sequence[float]
 _OptionalFloats = _Floats | None
 _AdstockDecaySpec = str | Mapping[str, str]
 _Alpha = float | Mapping[str, float]
+_FloatSpec = float | Mapping[str, float]
 _PriorDistribution = (
     backend.tfd.Distribution | Mapping[str, backend.tfd.Distribution] | None
 )
@@ -319,7 +324,118 @@ def _get_model_duration_days(
   return model_duration_days
 
 
-class CalibrationBuilder:
+class _CalibrationBuilderBase:
+  """Channel and KPI helpers shared by the calibration builders."""
+
+  def __init__(self, data: input_data.InputData) -> None:
+    self._input_data = data
+    self._total_spend_by_channel: dict[str, float] = {}
+
+  @functools.cached_property
+  def _revenue_per_kpi(self) -> float | None:
+    """The mean of `'revenue_per_kpi'`, cached on first access."""
+    if self._input_data.revenue_per_kpi is not None:
+      try:
+        return float(self._input_data.revenue_per_kpi.mean())
+      except (TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+  @functools.cached_property
+  def _valid_channels(self) -> frozenset[str]:
+    """A cached set of all valid paid media and RF channels."""
+    return frozenset(self._input_data.get_all_paid_channels())
+
+  @functools.cached_property
+  def _adstock_channels(self) -> frozenset[str]:
+    """A cached set of all valid adstock-eligible (paid and organic) channels."""
+    return frozenset(self._input_data.get_all_adstock_hill_channels())
+
+  def _validate_channel_name(self, channel_name: str) -> None:
+    """Verifies that the channel name exists in the model's paid channels."""
+    if channel_name not in self._valid_channels:
+      raise ValueError(
+          f"Channel '{channel_name}' not found in the model's paid media or RF"
+          f" channels. Valid channels are: {sorted(self._valid_channels)}"
+      )
+
+  def _validate_kpi_compatibility(
+      self, channel_name: str, experiment_kpi_type: str
+  ) -> None:
+    """Verifies compatibility between model KPI and experiment KPI types."""
+    model_kpi_type = self._input_data.kpi_type
+    has_rev_per_kpi = self._input_data.revenue_per_kpi is not None
+
+    if model_kpi_type == constants.NON_REVENUE and not has_rev_per_kpi:
+      raise ValueError(
+          "Experiment calibration for models where"
+          " the outcome is not in terms of revenue is not supported."
+          " Pass `revenue_per_kpi` in `meridian.data.input_data.InputData`."
+      )
+
+    if (
+        model_kpi_type == constants.REVENUE
+        and experiment_kpi_type == constants.NON_REVENUE
+        and not has_rev_per_kpi
+    ):
+      raise ValueError(
+          f"Channel '{channel_name}': Experiment calibration for models with"
+          " revenue as KPI and experiments with non-revenue KPIs requires"
+          " `revenue_per_kpi` to be passed in"
+          " `meridian.data.input_data.InputData`."
+      )
+
+  def _get_channel_total_spend(self, channel_name: str) -> float:
+    """Returns the total channel spend, cached for efficiency.
+
+    Args:
+      channel_name: Name of the channel.
+
+    Returns:
+      The total spend of the channel.
+
+    Raises:
+      ValueError: If channel_name is not found in the model's media or RF
+        channels, or if the spend data for the channel is not available.
+    """
+    if channel_name in self._total_spend_by_channel:
+      return self._total_spend_by_channel[channel_name]
+
+    media_channels = (
+        list(self._input_data.media_channel.values)
+        if self._input_data.media_channel is not None
+        else []
+    )
+    rf_channels = (
+        list(self._input_data.rf_channel.values)
+        if self._input_data.rf_channel is not None
+        else []
+    )
+    if channel_name in media_channels:
+      spend_data = self._input_data.media_spend
+      dim = constants.MEDIA_CHANNEL
+    elif channel_name in rf_channels:
+      spend_data = self._input_data.rf_spend
+      dim = constants.RF_CHANNEL
+    else:
+      raise ValueError(
+          f"Channel '{channel_name}' not found in the model's media or RF"
+          f" channels. Valid channels are: {sorted(self._valid_channels)}"
+      )
+
+    if spend_data is None:
+      raise ValueError(
+          f"Channel '{channel_name}' spend is required for calibration but is"
+          " not available."
+      )
+
+    total_channel_spend = float(spend_data.sel({dim: channel_name}).sum())
+
+    self._total_spend_by_channel[channel_name] = total_channel_spend
+    return total_channel_spend
+
+
+class CalibrationBuilder(_CalibrationBuilderBase):
   """Builder for collecting incrementality experiment results and building ROI prior distributions.
 
   This builder collects incrementality experiment results for media and reach &
@@ -378,7 +494,7 @@ class CalibrationBuilder:
       ValueError: If `adstock_decay_spec` contains an invalid decay function or
         if `alpha` values are not within the closed interval `[0.0, 1.0]`.
     """
-    self._input_data = data
+    super().__init__(data)
 
     _validate_adstock_decay_spec(adstock_decay_spec, self._adstock_channels)
     _validate_alpha(alpha, self._valid_channels)
@@ -399,7 +515,6 @@ class CalibrationBuilder:
 
     self._registry = registry or base.CalibrationRegistry()
     self._container_by_channel: dict[str, base.CalibrationInput] = {}
-    self._total_spend_by_channel: dict[str, float] = {}
 
   @functools.cached_property
   def _resolved_adstock_decay_specs(self) -> Mapping[str, str]:
@@ -436,26 +551,6 @@ class CalibrationBuilder:
         for channel, prior in self._custom_prior.items()
         if channel in self._valid_channels
     }
-
-  @functools.cached_property
-  def _revenue_per_kpi(self) -> float | None:
-    """The mean of `'revenue_per_kpi'`, cached on first access."""
-    if self._input_data.revenue_per_kpi is not None:
-      try:
-        return float(self._input_data.revenue_per_kpi.mean())
-      except (TypeError, ValueError, AttributeError):
-        pass
-    return None
-
-  @functools.cached_property
-  def _valid_channels(self) -> frozenset[str]:
-    """A cached set of all valid paid media and RF channels."""
-    return frozenset(self._input_data.get_all_paid_channels())
-
-  @functools.cached_property
-  def _adstock_channels(self) -> frozenset[str]:
-    """A cached set of all valid adstock-eligible (paid and organic) channels."""
-    return frozenset(self._input_data.get_all_adstock_hill_channels())
 
   def with_meridian_geox_experiment_result(
       self,
@@ -844,40 +939,6 @@ class CalibrationBuilder:
 
     return base.CalibratedPriors(roi_m=roi_m, roi_rf=roi_rf)
 
-  def _validate_channel_name(self, channel_name: str) -> None:
-    """Verifies that the channel name exists in the model's paid channels."""
-    if channel_name not in self._valid_channels:
-      raise ValueError(
-          f"Channel '{channel_name}' not found in the model's paid media or RF"
-          f" channels. Valid channels are: {sorted(self._valid_channels)}"
-      )
-
-  def _validate_kpi_compatibility(
-      self, channel_name: str, experiment_kpi_type: str
-  ) -> None:
-    """Verifies compatibility between model KPI and experiment KPI types."""
-    model_kpi_type = self._input_data.kpi_type
-    has_rev_per_kpi = self._input_data.revenue_per_kpi is not None
-
-    if model_kpi_type == constants.NON_REVENUE and not has_rev_per_kpi:
-      raise ValueError(
-          "Experiment calibration for models where"
-          " the outcome is not in terms of revenue is not supported."
-          " Pass `revenue_per_kpi` in `meridian.data.input_data.InputData`."
-      )
-
-    if (
-        model_kpi_type == constants.REVENUE
-        and experiment_kpi_type == constants.NON_REVENUE
-        and not has_rev_per_kpi
-    ):
-      raise ValueError(
-          f"Channel '{channel_name}': Experiment calibration for models with"
-          " revenue as KPI and experiments with non-revenue KPIs requires"
-          " `revenue_per_kpi` to be passed in"
-          " `meridian.data.input_data.InputData`."
-      )
-
   def _get_or_create_channel_container(
       self, channel_name: str
   ) -> base.CalibrationInput:
@@ -896,55 +957,6 @@ class CalibrationBuilder:
       self._registry.add_input(container)
     return self._container_by_channel[channel_name]
 
-  def _get_channel_total_spend(self, channel_name: str) -> float:
-    """Returns the total channel spend, cached for efficiency.
-
-    Args:
-      channel_name: Name of the channel.
-
-    Returns:
-      The total spend of the channel.
-
-    Raises:
-      ValueError: If channel_name is not found in the model's media or RF
-        channels, or if the spend data for the channel is not available.
-    """
-    if channel_name in self._total_spend_by_channel:
-      return self._total_spend_by_channel[channel_name]
-
-    media_channels = (
-        list(self._input_data.media_channel.values)
-        if self._input_data.media_channel is not None
-        else []
-    )
-    rf_channels = (
-        list(self._input_data.rf_channel.values)
-        if self._input_data.rf_channel is not None
-        else []
-    )
-    if channel_name in media_channels:
-      spend_data = self._input_data.media_spend
-      dim = constants.MEDIA_CHANNEL
-    elif channel_name in rf_channels:
-      spend_data = self._input_data.rf_spend
-      dim = constants.RF_CHANNEL
-    else:
-      raise ValueError(
-          f"Channel '{channel_name}' not found in the model's media or RF"
-          f" channels. Valid channels are: {sorted(self._valid_channels)}"
-      )
-
-    if spend_data is None:
-      raise ValueError(
-          f"Channel '{channel_name}' spend is required for calibration but is"
-          " not available."
-      )
-
-    total_channel_spend = float(spend_data.sel({dim: channel_name}).sum())
-
-    self._total_spend_by_channel[channel_name] = total_channel_spend
-    return total_channel_spend
-
   def _get_baseline_prior(
       self, channel_name: str
   ) -> backend.tfd.Distribution | None:
@@ -954,3 +966,237 @@ class CalibrationBuilder:
     if isinstance(self._baseline_prior, backend.tfd.Distribution):
       return self._baseline_prior
     return self._baseline_prior.get(channel_name)
+
+
+def _resolve_per_channel(
+    value: Any,
+    channels: frozenset[str],
+    *,
+    arg_name: str,
+) -> Mapping[str, Any]:
+  """Resolves a scalar-or-mapping argument to a mapping over valid channels.
+
+  Args:
+    value: A single value for all channels, or a mapping from channel name to
+      value.
+    channels: The valid channel names.
+    arg_name: Name of the builder argument, for error messages.
+
+  Returns:
+    A mapping from channel name to value. A single value is mapped to every
+    channel; channels absent from a mapping are omitted.
+
+  Raises:
+    ValueError: If a mapping names a channel not in `channels`.
+  """
+  if not isinstance(value, Mapping):
+    return {channel: value for channel in channels}
+  invalid_channels = set(value.keys()) - channels
+  if invalid_channels:
+    raise ValueError(
+        f"Invalid channels in '{arg_name}' mapping: {sorted(invalid_channels)}."
+        f" Valid channels are: {sorted(channels)}."
+    )
+  return dict(value)
+
+
+class ResponseCurveCalibrationBuilder(_CalibrationBuilderBase):
+  """Builder for calibrating joint priors on `(alpha_m, ec_m, ROI_m)`.
+
+  This builder collects incrementality experiment results and fits Meridian's
+  response function to them with a Bayesian regression, yielding a joint
+  posterior over the response curve parameters of each calibrated channel.
+  """
+
+  def __init__(
+      self,
+      data: input_data.InputData,
+      *,
+      roi_prior: _PriorDistribution = None,
+      ec_prior: _PriorDistribution = None,
+      alpha_prior: _PriorDistribution = None,
+      sigma_model_prior: _PriorDistribution = None,
+      eta_exp_prior: _PriorDistribution = None,
+      use_random_effects: bool = False,
+      slope: _FloatSpec = response_curve.DEFAULT_SLOPE,
+      adstock_decay_spec: _AdstockDecaySpec = constants.GEOMETRIC_DECAY,
+      max_lag: int = constants.DEFAULT_MAX_LAG,
+      hill_before_adstock: bool = False,
+      roi_calibration: model_spec.CalibrationSpec | None = None,
+  ) -> None:
+    """Initializes the instance.
+
+    Each prior and setting argument is either a single value applied to all
+    channels or a mapping from channel name to value; unspecified channels use
+    the defaults described in `response_curve.ChannelSpec`. Only paid media
+    channels can be calibrated; reach and frequency channels are not supported.
+
+    Args:
+      data: `meridian.data.input_data.InputData` object with Meridian dataset.
+      roi_prior: Prior on `ROI_m`. Default is Meridian's default `roi_m`
+        prior.
+      ec_prior: Prior on `ec_m`. Default is Meridian's default `ec_m` prior.
+      alpha_prior: Prior on `alpha_m`. Default is Meridian's default `alpha_m`
+        prior.
+      sigma_model_prior: Prior on `sigma_model`, the standard deviation of the
+        model misfit term in Meridian's standardized per-capita KPI units (used
+        only when at least one time series experiment is registered). Default
+        is `HalfNormal(0.05)`.
+      eta_exp_prior: Prior on `eta_exp`, the standard deviation of the
+        log-scale experiment effects `kappa_e = exp(eta_exp * z_e)`, with
+        `z_e ~ Normal(0, 1)`. Only used when `use_random_effects` is True.
+        Default is `HalfNormal(0.3)`.
+      use_random_effects: Whether experiment effect multipliers `kappa_e` are
+        log-normal random effects rather than fixed at 1 (requires at least
+        two experiments on the channel; falls back to fixed effects with a
+        warning when only one experiment is registered).
+      slope: Fixed Hill slope. Default is `1.0`.
+      adstock_decay_spec: `'geometric'` or `'binomial'`, or a mapping from
+        channel name to decay function. Should match the Meridian `ModelSpec`.
+      max_lag: Maximum adstock lag in Meridian time periods. Should match the
+        Meridian `ModelSpec`.
+      hill_before_adstock: Whether Hill is applied before adstock. Should match
+        the Meridian `ModelSpec`.
+      roi_calibration: Optional `CalibrationSpec` restricting the period that
+        `ROI_m` refers to. Should match the Meridian `ModelSpec`'s
+        `roi_calibration`. `C_m` is then the channel's spend during the
+        calibration period, and the incremental outcome is that of media
+        executed during it. Default (`None`) uses all periods.
+    """
+    super().__init__(data)
+    _validate_adstock_decay_spec(adstock_decay_spec, self._adstock_channels)
+    channels = self._valid_channels
+    if isinstance(adstock_decay_spec, Mapping):
+      # The mapping may name any adstock channel so that it can match the
+      # Meridian `ModelSpec`, but only paid media channels are calibrated.
+      adstock_decay_spec = {
+          channel: decay
+          for channel, decay in adstock_decay_spec.items()
+          if channel in channels
+      }
+    self._channel_overrides: dict[str, dict[str, Any]] = {
+        channel: {} for channel in channels
+    }
+    for arg_name, value in (
+        (calibration_constants.ROI_PRIOR, roi_prior),
+        (calibration_constants.EC_PRIOR, ec_prior),
+        (calibration_constants.ALPHA_PRIOR, alpha_prior),
+        (calibration_constants.SIGMA_MODEL_PRIOR, sigma_model_prior),
+        (calibration_constants.ETA_EXP_PRIOR, eta_exp_prior),
+        (calibration_constants.SLOPE, slope),
+        (calibration_constants.ADSTOCK_DECAY_SPEC, adstock_decay_spec),
+    ):
+      if value is None:
+        continue
+      for channel, resolved in _resolve_per_channel(
+          value, channels, arg_name=arg_name
+      ).items():
+        self._channel_overrides[channel][arg_name] = resolved
+    self._use_random_effects = use_random_effects
+    self._max_lag = max_lag
+    self._hill_before_adstock = hill_before_adstock
+    self._roi_calibration_period: np.ndarray | None = None
+    if roi_calibration is not None:
+      # Compiled like `ModelContext.compiled_roi_calibration_period`.
+      self._roi_calibration_period = model_context._compile_calibration_spec(  # pylint: disable=protected-access
+          roi_calibration,
+          self._input_data.media_time_coordinates.all_dates,
+          self._media_channels,
+          spec_name="roi_calibration",
+          dim_name="media channels",
+      )
+    # Validate every channel's priors and settings now rather than when its
+    # first experiment is registered; the spend is a placeholder.
+    for channel in channels:
+      self._build_channel_spec(
+          channel, total_spend=1.0, roi_calibration_period=None
+      )
+    self._channel_specs: dict[str, response_curve.ChannelSpec] = {}
+
+  @functools.cached_property
+  def _media_channels(self) -> Sequence[str]:
+    """The model's paid media channels, in `InputData` order."""
+    media_channel = self._input_data.media_channel
+    if media_channel is None:
+      return ()
+    return tuple(str(channel) for channel in media_channel.values)
+
+  @functools.cached_property
+  def _valid_channels(self) -> frozenset[str]:
+    """A cached set of the calibratable (paid media) channels."""
+    return frozenset(self._media_channels)
+
+  def _validate_channel_name(self, channel_name: str) -> None:
+    """Verifies that the channel is one of the model's paid media channels."""
+    if channel_name in self._valid_channels:
+      return
+    rf_channel = self._input_data.rf_channel
+    if rf_channel is not None and channel_name in rf_channel.values:
+      raise ValueError(
+          f"Channel '{channel_name}' is a reach and frequency channel, but"
+          " response curve calibration supports paid media channels only."
+          f" Valid channels are: {sorted(self._valid_channels)}"
+      )
+    raise ValueError(
+        f"Channel '{channel_name}' not found in the model's paid media"
+        f" channels. Valid channels are: {sorted(self._valid_channels)}"
+    )
+
+  def _get_channel_total_spend(self, channel_name: str) -> float:
+    """Returns the channel's spend `C_m`, during its ROI calibration period."""
+    if self._roi_calibration_period is None:
+      return super()._get_channel_total_spend(channel_name)
+    spend = self._input_data.aggregate_media_spend(
+        calibration_period=self._roi_calibration_period
+    )
+    if spend is None:
+      raise ValueError(
+          f"Channel '{channel_name}' spend is required for calibration but is"
+          " not available."
+      )
+    return float(spend[self._media_channels.index(channel_name)])
+
+  def _get_channel_roi_calibration_period(
+      self, channel_name: str
+  ) -> tuple[bool, ...] | None:
+    """Returns the channel's ROI calibration period, or None if unrestricted."""
+    if self._roi_calibration_period is None:
+      return None
+    channel_index = self._media_channels.index(channel_name)
+    return tuple(
+        bool(in_period)
+        for in_period in self._roi_calibration_period[:, channel_index]
+    )
+
+  def _build_channel_spec(
+      self,
+      channel_name: str,
+      *,
+      total_spend: float,
+      roi_calibration_period: tuple[bool, ...] | None,
+  ) -> response_curve.ChannelSpec:
+    """Returns a new spec for the channel with the builder's settings."""
+    return response_curve.ChannelSpec(
+        channel_name=channel_name,
+        total_spend=total_spend,
+        roi_calibration_period=roi_calibration_period,
+        use_random_effects=self._use_random_effects,
+        max_lag=self._max_lag,
+        hill_before_adstock=self._hill_before_adstock,
+        **self._channel_overrides[channel_name],
+    )
+
+  def _get_or_create_channel_spec(
+      self, channel_name: str
+  ) -> response_curve.ChannelSpec:
+    """Returns the channel's spec, creating it on first use."""
+    if channel_name not in self._channel_specs:
+      self._validate_channel_name(channel_name)
+      self._channel_specs[channel_name] = self._build_channel_spec(
+          channel_name,
+          total_spend=self._get_channel_total_spend(channel_name),
+          roi_calibration_period=self._get_channel_roi_calibration_period(
+              channel_name
+          ),
+      )
+    return self._channel_specs[channel_name]

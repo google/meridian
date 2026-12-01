@@ -27,8 +27,10 @@ from meridian import backend
 from meridian import constants
 from meridian.data import arg_builder
 from meridian.data import input_data
+from meridian.data import test_utils
 from meridian.data import time_coordinates
 from meridian.model import prior_distribution
+from meridian.model import spec as model_spec
 from meridian.model.calibration import base
 
 if TYPE_CHECKING:
@@ -88,6 +90,7 @@ else:  # pylint: disable=unreachable
 # pylint: disable=g-import-not-at-top
 from meridian.model.calibration import constants as calibration_constants
 from meridian.model.calibration import prior_builder
+from meridian.model.calibration import roi
 import meridian.model.calibration.adapters.meridian_geox as geox_adapter
 
 # pylint: enable=g-import-not-at-top
@@ -157,64 +160,70 @@ def _get_underlying_distributions(
   ]
 
 
+def _create_mock_input_data() -> mock.Mock:
+  """Creates a mock InputData with two media channels."""
+  mock_input_data = mock.create_autospec(
+      input_data.InputData, instance=True, spec_set=True
+  )
+  mock_time_coords = mock.create_autospec(
+      time_coordinates.TimeCoordinates, instance=True, spec_set=True
+  )
+  mock_time_coords.all_dates = [
+      datetime.date(2026, 1, 3),
+      datetime.date(2026, 1, 10),
+      datetime.date(2026, 1, 17),
+  ]
+  type(mock_time_coords).interval_days = mock.PropertyMock(return_value=7)
+  type(mock_input_data).time_coordinates = mock.PropertyMock(
+      return_value=mock_time_coords
+  )
+  type(mock_input_data).kpi_type = mock.PropertyMock(
+      return_value=constants.REVENUE
+  )
+  mock_input_data.revenue_per_kpi = mock.create_autospec(
+      xr.DataArray, instance=True, spec_set=True
+  )
+  mock_input_data.revenue_per_kpi.mean.return_value = 2.0
+  mock_input_data.get_all_paid_channels.return_value = [
+      "Search",
+      "YouTube",
+  ]
+  mock_input_data.get_all_adstock_hill_channels.return_value = [
+      "Search",
+      "YouTube",
+  ]
+
+  mock_media_channel = mock.create_autospec(
+      xr.DataArray, instance=True, spec_set=True
+  )
+  mock_media_channel.values = ["Search", "YouTube"]
+  type(mock_input_data).media_channel = mock.PropertyMock(
+      return_value=mock_media_channel
+  )
+
+  mock_rf_channel = mock.create_autospec(
+      xr.DataArray, instance=True, spec_set=True
+  )
+  mock_rf_channel.values = []
+  type(mock_input_data).rf_channel = mock.PropertyMock(
+      return_value=mock_rf_channel
+  )
+
+  mock_media_spend = mock.create_autospec(
+      xr.DataArray, instance=True, spec_set=True
+  )
+  mock_media_spend.sel.return_value.sum.return_value = 4000.0
+  type(mock_input_data).media_spend = mock.PropertyMock(
+      return_value=mock_media_spend
+  )
+  return mock_input_data
+
+
 class CalibrationBuilderTest(parameterized.TestCase):
 
   def setUp(self) -> None:
     super().setUp()
-    self.mock_input_data = mock.create_autospec(
-        input_data.InputData, instance=True, spec_set=True
-    )
-    mock_time_coords = mock.create_autospec(
-        time_coordinates.TimeCoordinates, instance=True, spec_set=True
-    )
-    mock_time_coords.all_dates = [
-        datetime.date(2026, 1, 3),
-        datetime.date(2026, 1, 10),
-        datetime.date(2026, 1, 17),
-    ]
-    type(mock_time_coords).interval_days = mock.PropertyMock(return_value=7)
-    type(self.mock_input_data).time_coordinates = mock.PropertyMock(
-        return_value=mock_time_coords
-    )
-    type(self.mock_input_data).kpi_type = mock.PropertyMock(
-        return_value=constants.REVENUE
-    )
-    self.mock_input_data.revenue_per_kpi = mock.create_autospec(
-        xr.DataArray, instance=True, spec_set=True
-    )
-    self.mock_input_data.revenue_per_kpi.mean.return_value = 2.0
-    self.mock_input_data.get_all_paid_channels.return_value = [
-        "Search",
-        "YouTube",
-    ]
-    self.mock_input_data.get_all_adstock_hill_channels.return_value = [
-        "Search",
-        "YouTube",
-    ]
-
-    mock_media_channel = mock.create_autospec(
-        xr.DataArray, instance=True, spec_set=True
-    )
-    mock_media_channel.values = ["Search", "YouTube"]
-    type(self.mock_input_data).media_channel = mock.PropertyMock(
-        return_value=mock_media_channel
-    )
-
-    mock_rf_channel = mock.create_autospec(
-        xr.DataArray, instance=True, spec_set=True
-    )
-    mock_rf_channel.values = []
-    type(self.mock_input_data).rf_channel = mock.PropertyMock(
-        return_value=mock_rf_channel
-    )
-
-    mock_media_spend = mock.create_autospec(
-        xr.DataArray, instance=True, spec_set=True
-    )
-    mock_media_spend.sel.return_value.sum.return_value = 4000.0
-    type(self.mock_input_data).media_spend = mock.PropertyMock(
-        return_value=mock_media_spend
-    )
+    self.mock_input_data = _create_mock_input_data()
 
   def test_init_without_registry_creates_default_registry(self) -> None:
     builder = prior_builder.CalibrationBuilder(self.mock_input_data)
@@ -2082,6 +2091,300 @@ class CalibrationBuilderTest(parameterized.TestCase):
       output = roi_rf.calibration_outputs[0]
       self.assertIsNotNone(output)
       self.assertEqual(output.channel_name, "RF_Target")
+
+
+class ResponseCurveCalibrationBuilderTest(parameterized.TestCase):
+
+  def setUp(self) -> None:
+    super().setUp()
+    self.mock_input_data = _create_mock_input_data()
+
+  def _add_rf_channel(self) -> None:
+    channels = ["Search", "YouTube", "Reach"]
+    self.mock_input_data.get_all_paid_channels.return_value = channels
+    self.mock_input_data.get_all_adstock_hill_channels.return_value = channels
+    self.mock_input_data.rf_channel.values = ["Reach"]
+
+  def _add_media_times(self) -> None:
+    media_time_coordinates = mock.create_autospec(
+        time_coordinates.TimeCoordinates, instance=True, spec_set=True
+    )
+    media_time_coordinates.all_dates = [
+        datetime.date(2025, 12, 27),
+        datetime.date(2026, 1, 3),
+        datetime.date(2026, 1, 10),
+        datetime.date(2026, 1, 17),
+    ]
+    type(self.mock_input_data).media_time_coordinates = mock.PropertyMock(
+        return_value=media_time_coordinates
+    )
+
+  def test_default_channel_spec(self) -> None:
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        self.mock_input_data
+    )
+    spec = builder._get_or_create_channel_spec("Search")
+    self.assertEqual(spec.channel_name, "Search")
+    self.assertEqual(spec.total_spend, 4000.0)
+    self.assertIsNone(spec.roi_calibration_period)
+    self.assertIsInstance(spec.roi_prior, backend.tfd.LogNormal)
+    self.assertEqual(spec.roi_prior.name, constants.ROI_M)
+    self.assertEqual(spec.ec_prior.name, constants.EC_M)
+    self.assertEqual(spec.alpha_prior.name, constants.ALPHA_M)
+    self.assertIsInstance(spec.sigma_model_prior, backend.tfd.HalfNormal)
+    self.assertIsInstance(spec.eta_exp_prior, backend.tfd.HalfNormal)
+    self.assertFalse(spec.use_random_effects)
+    self.assertEqual(spec.slope, 1.0)
+    self.assertEqual(spec.adstock_decay_spec, constants.GEOMETRIC_DECAY)
+    self.assertEqual(spec.max_lag, constants.DEFAULT_MAX_LAG)
+    self.assertIs(spec, builder._get_or_create_channel_spec("Search"))
+
+  def test_per_channel_overrides(self) -> None:
+    roi_prior = backend.tfd.LogNormal(0.5, 0.3)
+    ec_prior = backend.tfd.TruncatedNormal(1.0, 0.5, 0.1, 10.0)
+    alpha_prior = backend.tfd.Beta(2.0, 5.0)
+    sigma_model_prior = backend.tfd.HalfCauchy(0.0, 0.1)
+    eta_exp_prior = backend.tfd.Exponential(5.0)
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        self.mock_input_data,
+        roi_prior={"Search": roi_prior, "YouTube": roi.ImproperUniformPrior()},
+        ec_prior={"Search": ec_prior},
+        alpha_prior=alpha_prior,
+        slope={"YouTube": 2.0},
+        sigma_model_prior=sigma_model_prior,
+        eta_exp_prior={"YouTube": eta_exp_prior},
+        use_random_effects=True,
+        adstock_decay_spec={"Search": constants.BINOMIAL_DECAY},
+        max_lag=4,
+        hill_before_adstock=True,
+    )
+    search = builder._get_or_create_channel_spec("Search")
+    youtube = builder._get_or_create_channel_spec("YouTube")
+    self.assertIs(search.roi_prior, roi_prior)
+    self.assertIsInstance(youtube.roi_prior, roi.ImproperUniformPrior)
+    self.assertIs(search.ec_prior, ec_prior)
+    self.assertEqual(youtube.ec_prior.name, constants.EC_M)
+    self.assertIs(search.alpha_prior, alpha_prior)
+    self.assertIs(youtube.alpha_prior, alpha_prior)
+    self.assertEqual(search.slope, 1.0)
+    self.assertEqual(youtube.slope, 2.0)
+    self.assertIs(search.sigma_model_prior, sigma_model_prior)
+    self.assertIs(youtube.sigma_model_prior, sigma_model_prior)
+    self.assertIsInstance(search.eta_exp_prior, backend.tfd.HalfNormal)
+    self.assertIs(youtube.eta_exp_prior, eta_exp_prior)
+    self.assertEqual(search.adstock_decay_spec, constants.BINOMIAL_DECAY)
+    self.assertEqual(youtube.adstock_decay_spec, constants.GEOMETRIC_DECAY)
+    self.assertTrue(youtube.use_random_effects)
+    self.assertEqual(youtube.max_lag, 4)
+    self.assertTrue(search.hill_before_adstock)
+    self.assertTrue(youtube.hill_before_adstock)
+
+  def test_rf_channel_is_rejected(self) -> None:
+    self._add_rf_channel()
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        self.mock_input_data
+    )
+    with self.assertRaisesRegex(ValueError, "paid media channels only"):
+      builder._get_or_create_channel_spec("Reach")
+
+  def test_rf_channel_override_raises(self) -> None:
+    self._add_rf_channel()
+    with self.assertRaisesRegex(ValueError, "Invalid channels"):
+      prior_builder.ResponseCurveCalibrationBuilder(
+          self.mock_input_data, slope={"Reach": 2.0}
+      )
+
+  def test_adstock_decay_spec_ignores_non_media_channels(self) -> None:
+    self._add_rf_channel()
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        self.mock_input_data,
+        adstock_decay_spec={
+            "Search": constants.BINOMIAL_DECAY,
+            "Reach": constants.BINOMIAL_DECAY,
+        },
+    )
+    spec = builder._get_or_create_channel_spec("Search")
+    self.assertEqual(spec.adstock_decay_spec, constants.BINOMIAL_DECAY)
+
+  def test_non_revenue_kpi_without_revenue_per_kpi_raises(self) -> None:
+    type(self.mock_input_data).kpi_type = mock.PropertyMock(
+        return_value=constants.NON_REVENUE
+    )
+    self.mock_input_data.revenue_per_kpi = None
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        self.mock_input_data
+    )
+    with self.assertRaisesRegex(ValueError, "Pass `revenue_per_kpi`"):
+      builder._validate_kpi_compatibility("Search", constants.NON_REVENUE)
+
+  def test_roi_calibration_restricts_channel_spend(self) -> None:
+    self._add_media_times()
+    self.mock_input_data.aggregate_media_spend.return_value = np.array(
+        [1500.0, 2500.0]
+    )
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        self.mock_input_data,
+        roi_calibration=model_spec.CalibrationSpec(
+            spec=[
+                model_spec.ChannelCalibrationSpec(
+                    channels=["Search"],
+                    date_ranges=[
+                        model_spec.DateRange(
+                            start_date="2026-01-03", end_date="2026-01-10"
+                        )
+                    ],
+                )
+            ]
+        ),
+    )
+    search = builder._get_or_create_channel_spec("Search")
+    youtube = builder._get_or_create_channel_spec("YouTube")
+    self.assertEqual(search.total_spend, 1500.0)
+    self.assertEqual(youtube.total_spend, 2500.0)
+    self.assertEqual(search.roi_calibration_period, (False, True, True, False))
+    self.assertEqual(youtube.roi_calibration_period, (True, True, True, True))
+    np.testing.assert_array_equal(
+        self.mock_input_data.aggregate_media_spend.call_args.kwargs[
+            "calibration_period"
+        ],
+        [[False, True], [True, True], [True, True], [False, True]],
+    )
+
+  def test_roi_calibration_unknown_channel_raises(self) -> None:
+    self._add_media_times()
+    with self.assertRaisesRegex(ValueError, "not in the input data"):
+      prior_builder.ResponseCurveCalibrationBuilder(
+          self.mock_input_data,
+          roi_calibration=model_spec.CalibrationSpec(
+              spec=[
+                  model_spec.ChannelCalibrationSpec(
+                      channels=["TV"], date_ranges=[model_spec.DateRange()]
+                  )
+              ]
+          ),
+      )
+
+  def test_roi_calibration_without_media_spend_raises(self) -> None:
+    self._add_media_times()
+    self.mock_input_data.aggregate_media_spend.return_value = None
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        self.mock_input_data,
+        roi_calibration=model_spec.CalibrationSpec(
+            spec=[model_spec.DateRange()]
+        ),
+    )
+    with self.assertRaisesRegex(ValueError, "spend is required"):
+      builder._get_or_create_channel_spec("Search")
+
+  def test_roi_calibration_per_channel_with_real_input_data(self) -> None:
+    data = test_utils.sample_input_data_revenue(
+        n_geos=2, n_times=6, n_media_times=8, n_media_channels=2
+    )
+    dates = data.media_time_coordinates.all_dates
+    # The first two media periods precede the first KPI period (lag periods).
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        data,
+        roi_calibration=model_spec.CalibrationSpec(
+            spec=[
+                model_spec.ChannelCalibrationSpec(
+                    channels=["ch_0"],
+                    date_ranges=[
+                        model_spec.DateRange(
+                            start_date=dates[0], end_date=dates[3]
+                        )
+                    ],
+                )
+            ]
+        ),
+    )
+    spec_0 = builder._get_or_create_channel_spec("ch_0")
+    spec_1 = builder._get_or_create_channel_spec("ch_1")
+    spend = data.media_spend
+    assert spend is not None
+    self.assertEqual(spec_0.roi_calibration_period, (True,) * 4 + (False,) * 4)
+    self.assertEqual(spec_1.roi_calibration_period, (True,) * 8)
+    # Only spend in the KPI periods counts, i.e. media periods 2 and 3 for ch_0.
+    self.assertAlmostEqual(
+        spec_0.total_spend,
+        float(spend.sel(media_channel="ch_0").values[:, :2].sum()),
+        places=3,
+    )
+    self.assertAlmostEqual(
+        spec_1.total_spend,
+        float(spend.sel(media_channel="ch_1").values.sum()),
+        places=3,
+    )
+
+  @parameterized.parameters("ch_0", "ch_1")
+  def test_roi_calibration_global_with_real_input_data(self, channel) -> None:
+    data = test_utils.sample_input_data_revenue(
+        n_geos=2, n_times=6, n_media_times=8, n_media_channels=2
+    )
+    dates = data.media_time_coordinates.all_dates
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        data,
+        roi_calibration=model_spec.CalibrationSpec(
+            spec=[model_spec.DateRange(start_date=dates[4])]
+        ),
+    )
+    spec = builder._get_or_create_channel_spec(channel)
+    spend = data.media_spend
+    assert spend is not None
+    self.assertEqual(spec.roi_calibration_period, (False,) * 4 + (True,) * 4)
+    # Media periods 4 to 7 are KPI periods 2 to 5.
+    self.assertAlmostEqual(
+        spec.total_spend,
+        float(spend.sel(media_channel=channel).values[:, 2:].sum()),
+        places=3,
+    )
+
+  def test_rf_only_input_data_rejects_every_channel(self) -> None:
+    data = test_utils.sample_input_data_revenue(
+        n_geos=2, n_times=6, n_media_times=8, n_rf_channels=2
+    )
+    self.assertIsNone(data.media_channel)
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        data,
+        roi_calibration=model_spec.CalibrationSpec(
+            spec=[model_spec.DateRange()]
+        ),
+    )
+    with self.assertRaisesRegex(ValueError, "paid media channels only"):
+      builder._get_or_create_channel_spec("rf_ch_0")
+
+  @parameterized.named_parameters(
+      ("unknown_channel", {"slope": {"TV": 1.0}}, "Invalid channels"),
+      ("bad_decay", {"adstock_decay_spec": "linear"}, "adstock_decay_spec"),
+      ("bad_max_lag", {"max_lag": -1}, "max_lag"),
+  )
+  def test_invalid_args_raise(self, kwargs, message) -> None:
+    with self.assertRaisesRegex(ValueError, message):
+      prior_builder.ResponseCurveCalibrationBuilder(
+          self.mock_input_data, **kwargs
+      )
+
+  def test_non_positive_scale_raises(self) -> None:
+    with self.assertRaisesRegex(ValueError, "slope must be a positive finite"):
+      prior_builder.ResponseCurveCalibrationBuilder(
+          self.mock_input_data, slope={"YouTube": 0.0}
+      )
+
+  @parameterized.named_parameters(
+      ("none_in_mapping", {"roi_prior": {"Search": None}}, "roi_prior"),
+      ("float_prior", {"ec_prior": 0.5}, "ec_prior"),
+  )
+  def test_invalid_prior_raises_at_init(self, kwargs, message) -> None:
+    with self.assertRaisesRegex(TypeError, message):
+      prior_builder.ResponseCurveCalibrationBuilder(
+          self.mock_input_data, **kwargs
+      )
+
+  def test_unknown_channel_raises(self) -> None:
+    builder = prior_builder.ResponseCurveCalibrationBuilder(
+        self.mock_input_data
+    )
+    with self.assertRaisesRegex(ValueError, "not found"):
+      builder._get_or_create_channel_spec("TV")
 
 
 if __name__ == "__main__":
