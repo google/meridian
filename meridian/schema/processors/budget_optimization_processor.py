@@ -468,6 +468,7 @@ class BudgetOptimizationProcessor(
         end_date=end,
         constraints=_get_channel_constraints_abs(
             opt_result=opt_result,
+            budget=build_scenario_kwargs(spec.scenario).get('budget'),
             constraint_lower=spend_constraint_lower,
             constraint_upper=spend_constraint_upper,
         ),
@@ -619,6 +620,7 @@ def to_marketing_analysis(
 
 def _get_channel_constraints_abs(
     opt_result: optimizer.OptimizationResults,
+    budget: float | None,
     constraint_lower: Sequence[float],
     constraint_upper: Sequence[float],
 ) -> list[ChannelConstraintAbs]:
@@ -626,6 +628,8 @@ def _get_channel_constraints_abs(
 
   Args:
     opt_result: The optimization result.
+    budget: The total budget passed to the optimizer, or `None` if the
+      historical budget was used.
     constraint_lower: A sequence of lower bound constraints for each channel, in
       relative terms.
     constraint_upper: A sequence of upper bound constraints for each channel, in
@@ -636,10 +640,15 @@ def _get_channel_constraints_abs(
   """
   round_factor = opt_result.optimization_grid.round_factor
   channels = opt_result.optimized_data.channel.values
-  (optimization_lower_bound, optimization_upper_bound) = (
+  # Use the same unrounded spend as `OptimizationGrid.optimize`, so that these
+  # are the bounds the optimizer applied, which lie within the grid. The spend
+  # in `nonoptimized_data` is rounded and can give bounds outside the grid.
+  hist_spend = opt_result.optimization_grid.historical_spend
+  spend = (budget or hist_spend.sum()) * (hist_spend / hist_spend.sum())
+  optimization_lower_bound, optimization_upper_bound = (
       optimizer.get_optimization_bounds(
           n_channels=len(channels),
-          spend=opt_result.nonoptimized_data.spend.data,
+          spend=spend,
           round_factor=round_factor,
           spend_constraint_lower=constraint_lower,
           spend_constraint_upper=constraint_upper,

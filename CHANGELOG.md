@@ -31,6 +31,13 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
     `Meridian.sample_posterior()` warns when called with fewer than 2 chains or
     with `n_keep` below 2, and `MeridianSerde` no longer records
     `convergence = True` for such posteriors.
+*   Fix `BudgetOptimizationProcessor` writing per-channel budget constraints to
+    the output spec that could differ by one spend grid step from the bounds the
+    optimizer applied, and so fall outside the incremental outcome grid. The
+    Scenario Planner dashboard then failed on the Optimize page with "Error
+    happen when trimming the grid for channels". The constraints are now
+    computed from the same unrounded channel spend that the optimizer uses.
+    Data exported with versions 2.2.1 and 2.2.2 must be regenerated.
 
 ## [2.2.2] - 2026-11-25
 
