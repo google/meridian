@@ -248,8 +248,8 @@ class Summarizer:
         ]
         row_values = [
             '{:.2f}'.format(sliced_table_by_eval_set[c.R_SQUARED].item()),
-            formatter.format_percent(sliced_table_by_eval_set[c.MAPE].item()),
-            formatter.format_percent(sliced_table_by_eval_set[c.WMAPE].item()),
+            '{:.2%}'.format(sliced_table_by_eval_set[c.MAPE].item()),
+            '{:.2%}'.format(sliced_table_by_eval_set[c.WMAPE].item()),
         ]
         return row_values
 
@@ -266,8 +266,8 @@ class Summarizer:
       row_values = [[
           summary_text.ALL_DATA_LABEL,
           '{:.2f}'.format(national_table[c.R_SQUARED].item()),
-          '{:.0%}'.format(national_table[c.MAPE].item()),
-          '{:.0%}'.format(national_table[c.WMAPE].item()),
+          '{:.2%}'.format(national_table[c.MAPE].item()),
+          '{:.2%}'.format(national_table[c.WMAPE].item()),
       ]]
 
     return formatter.TableSpec(

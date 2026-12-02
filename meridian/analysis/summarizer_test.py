@@ -31,6 +31,7 @@ from meridian.data import input_data
 from meridian.data import test_utils as data_test_utils
 from meridian.data import time_coordinates as tc
 from meridian.model import model
+import pandas as pd
 import xarray as xr
 
 _EARLIEST_DATE = dt.datetime(2022, 1, 1)
@@ -807,6 +808,81 @@ class SummarizerTest(parameterized.TestCase):
             summary_text.TRAINING_DATA_LABEL,
             summary_text.TESTING_DATA_LABEL,
             summary_text.ALL_DATA_LABEL,
+        ],
+    )
+
+  def _get_model_fit_table_rows(self) -> list[list[str]]:
+    """Returns the cell values of each data row of the model fit table."""
+    summary_html_dom = self._get_output_model_results_summary_html_dom(
+        self.summarizer_revenue
+    )
+    card = test_utils.get_child_element(
+        summary_html_dom,
+        'body/cards/card',
+        attribs={'id': summary_text.MODEL_FIT_CARD_ID},
+    )
+    table = test_utils.get_child_element(card, 'charts/chart-table/div/table')
+    return [
+        list(test_utils.get_table_row_values(row))
+        for row in table.findall('tr')[1:]
+    ]
+
+  def test_model_fit_table_values_without_holdout(self):
+    self.model_diagnostics.predictive_accuracy_table.return_value = (
+        pd.DataFrame({
+            c.GEO_GRANULARITY: [c.NATIONAL],
+            c.R_SQUARED: [0.914],
+            c.MAPE: [0.02431],
+            c.WMAPE: [0.1],
+        })
+    )
+
+    rows = self._get_model_fit_table_rows()
+
+    self.assertEqual(
+        rows,
+        [[
+            summary_text.ALL_DATA_LABEL,
+            '0.91',
+            '2.43%',
+            '10.00%',
+        ]],
+    )
+
+  def test_model_fit_table_values_with_holdout(self):
+    self.model_diagnostics.predictive_accuracy_table.return_value = (
+        pd.DataFrame({
+            c.GEO_GRANULARITY: [c.NATIONAL] * 3,
+            c.EVALUATION_SET_VAR: [c.TRAIN, c.TEST, c.ALL_DATA],
+            c.R_SQUARED: [0.93, 0.85, 0.914],
+            c.MAPE: [0.02, 0.0356, 0.02431],
+            c.WMAPE: [0.019, 0.004, 0.1],
+        })
+    )
+
+    rows = self._get_model_fit_table_rows()
+
+    self.assertEqual(
+        rows,
+        [
+            [
+                summary_text.TRAINING_DATA_LABEL,
+                '0.93',
+                '2.00%',
+                '1.90%',
+            ],
+            [
+                summary_text.TESTING_DATA_LABEL,
+                '0.85',
+                '3.56%',
+                '0.40%',
+            ],
+            [
+                summary_text.ALL_DATA_LABEL,
+                '0.91',
+                '2.43%',
+                '10.00%',
+            ],
         ],
     )
 

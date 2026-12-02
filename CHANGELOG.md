@@ -23,6 +23,8 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Format MAPE and wMAPE in the model fit metrics table of the model results
+    summary with two decimal places, such as `2.43%`.
 *   Fix budget optimization reallocating spend to channels with lower marginal
     ROI when marginal ROIs are very small (for example, spend in large-unit
     currencies with a small KPI outcome). The hill-climbing search now rounds
