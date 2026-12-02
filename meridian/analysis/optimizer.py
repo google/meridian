@@ -65,6 +65,15 @@ _ChangepointEffectArg: TypeAlias = changepoint_effects._EffectOrIntervals  # pyl
 # of a channel) used when checking whether a response curve is monotonic.
 _MONOTONICITY_RTOL = 1e-5
 
+# Number of significant decimal digits, relative to the largest absolute
+# iterative ROI in the grid, retained when rounding the iterative ROI grid in
+# the hill-climbing search. Rounding absorbs floating-point noise (for example,
+# between RF channels whose incremental outcome per spend is constant) so ties
+# are broken deterministically, while scaling the precision with the ROI
+# magnitude preserves the ordering of small marginal ROIs (for example, when
+# spend is in large-unit currencies and the outcome is a small KPI count).
+_ROI_GRID_SIGNIFICANT_DECIMALS = 8
+
 
 @dataclasses.dataclass(frozen=True)
 class FixedBudgetScenario:
@@ -429,13 +438,17 @@ class OptimizationGrid:
 
     numerator = incremental_outcome_grid_values - incremental_outcome
     denominator = spend_grid_values - spend
+    # All ROI comparisons in the search (selecting the next step and checking
+    # ROI targets) are made at the same precision, so ROIs that differ only by
+    # floating-point noise are treated as equal.
     iterative_roi_grid = np.divide(
         numerator,
         denominator,
         out=np.zeros_like(numerator),
         where=(denominator != 0),
     )
-    iterative_roi_grid = np.round(iterative_roi_grid, decimals=8)
+    roi_decimals = _roi_grid_rounding_decimals(iterative_roi_grid)
+    iterative_roi_grid = np.round(iterative_roi_grid, decimals=roi_decimals)
 
     while True:
       # If none of the exit criteria are met roi_grid will eventually be filled
@@ -460,6 +473,7 @@ class OptimizationGrid:
           incremental_outcome=incremental_outcome,
           roi_grid_point=roi_grid_point,
           scenario=scenario,
+          roi_decimals=roi_decimals,
       ):
         # Revert to the previous valid state.
         spend[media_idx] = prev_spend
@@ -492,7 +506,7 @@ class OptimizationGrid:
           where=(den_col != 0),
       )
       iterative_roi_grid[row_idx + 1 :, media_idx] = np.round(
-          new_roi_col, decimals=8
+          new_roi_col, decimals=roi_decimals
       )
     return spend.astype(int)
 
@@ -3600,11 +3614,38 @@ def _validate_budget(
       )
 
 
+def _roi_grid_rounding_decimals(roi_grid: np.ndarray) -> int:
+  """Returns the number of decimals used to round the iterative ROI grid.
+
+  The precision is `_ROI_GRID_SIGNIFICANT_DECIMALS` significant digits relative
+  to the largest absolute finite ROI in the grid, and never coarser than
+  `_ROI_GRID_SIGNIFICANT_DECIMALS` absolute decimals. This keeps distinct
+  marginal ROIs of small magnitude (for example, `1e-9`) from collapsing into
+  the same rounded value.
+
+  Args:
+    roi_grid: The iterative ROI grid. May contain NaNs.
+
+  Returns:
+    The number of decimals to pass to `np.round`.
+  """
+  finite_abs = np.abs(roi_grid[np.isfinite(roi_grid)])
+  max_abs = finite_abs.max() if finite_abs.size else 0.0
+  if max_abs == 0:
+    return _ROI_GRID_SIGNIFICANT_DECIMALS
+  magnitude = int(np.floor(np.log10(max_abs)))
+  return max(
+      _ROI_GRID_SIGNIFICANT_DECIMALS,
+      _ROI_GRID_SIGNIFICANT_DECIMALS - magnitude,
+  )
+
+
 def _exceeds_optimization_constraints(
     spend: np.ndarray,
     incremental_outcome: np.ndarray,
     roi_grid_point: float,
     scenario: FixedBudgetScenario | FlexibleBudgetScenario,
+    roi_decimals: int,
 ) -> bool:
   """Checks optimization scenario constraints.
 
@@ -3616,8 +3657,11 @@ def _exceeds_optimization_constraints(
       channel for all media and RF channels.
     incremental_outcome: np.ndarray with dimensions (`n_total_channels`)
       containing incremental outcome per channel for all media and RF channels.
-    roi_grid_point: float roi for non-optimized optimation step.
+    roi_grid_point: float roi for non-optimized optimation step, rounded to
+      `roi_decimals` decimals.
     scenario: FixedBudgetScenario or FlexibleBudgetScenario.
+    roi_decimals: Number of decimals the iterative ROI grid is rounded to. ROI
+      comparisons are made at this precision.
 
   Returns:
     bool indicating whether optimal spend and incremental outcome have been
@@ -3636,7 +3680,12 @@ def _exceeds_optimization_constraints(
     # Without the second condition, the optimization algorithm may not have
     # found the roi point close to the target roi yet.
     target_value = scenario.target_value
-    return cur_total_roi < target_value and roi_grid_point < cur_total_roi
+    # Compare the step ROI with the total ROI at the same precision as the
+    # rounded step ROI. Otherwise a step from zero spend (whose step ROI equals
+    # the total ROI) or a step along a nearly linear response curve would be
+    # rejected depending on rounding. The target threshold stays exact.
+    rounded_total_roi = np.round(cur_total_roi, decimals=roi_decimals)
+    return cur_total_roi < target_value and roi_grid_point < rounded_total_roi
   else:
     return roi_grid_point < scenario.target_value
 

@@ -23,6 +23,16 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Fix budget optimization reallocating spend to channels with lower marginal
+    ROI when marginal ROIs are very small (for example, spend in large-unit
+    currencies with a small KPI outcome). The hill-climbing search now rounds
+    the iterative ROI grid to a precision relative to the largest ROI instead
+    of a fixed 8 decimal places, so distinct marginal ROIs no longer tie. In
+    ROI-target flexible budget optimization, the total ROI is now compared with
+    the step ROI at the same precision, so the first step is no longer rejected
+    depending on the rounding direction, which could return a zero budget when
+    the target ROI is unattainable.
+
 *   Fix the `ModelReviewer` convergence check passing models whose convergence
     can't be assessed. When the posterior has fewer than 2 chains or fewer than
     2 draws per chain, the check now returns the new

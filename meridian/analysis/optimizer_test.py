@@ -3319,6 +3319,178 @@ class OptimizerAlgorithmTest(parameterized.TestCase):
 
     np.testing.assert_array_equal(optimal_spend, np.array([0, 200]))
 
+  def test_grid_search_preserves_ordering_of_small_marginal_rois(self):
+    # Large-unit currency spend with a small KPI outcome yields marginal ROIs
+    # around 1e-8. ch2's marginal ROI (~1.27e-8) is about twice ch1's
+    # (~6.5e-9); both would round to 1e-8 with a fixed 8-decimal precision,
+    # which would tie them and pick ch1.
+    channels = np.array(['ch1', 'ch2'])
+    coords = {
+        c.GRID_SPEND_INDEX: np.arange(0, 3),
+        c.CHANNEL: channels,
+    }
+    dims = [c.GRID_SPEND_INDEX, c.CHANNEL]
+    spend_grid = xr.DataArray(
+        np.array([
+            [0.0, 0.0],
+            [2e7, 2e7],
+            [4e7, 4e7],
+        ]),
+        coords=coords,
+        dims=dims,
+    )
+    incremental_outcome_grid = xr.DataArray(
+        np.array([
+            [0.0, 0.0],
+            [0.1301, 0.2534],
+            [0.2, 0.3],
+        ]),
+        coords=coords,
+        dims=dims,
+    )
+    grid = optimizer.OptimizationGrid(
+        historical_spend=np.zeros(len(channels)),
+        use_kpi=True,
+        use_posterior=True,
+        use_optimal_frequency=False,
+        max_frequency=None,
+        selected_geos=None,
+        start_date=None,
+        end_date=None,
+        gtol=0.5,
+        round_factor=-7,
+        optimal_frequency=None,
+        selected_times=None,
+        _grid_dataset=xr.Dataset({
+            c.SPEND_GRID: spend_grid,
+            c.INCREMENTAL_OUTCOME_GRID: incremental_outcome_grid,
+        }),
+    )
+
+    optimal_spend = grid._grid_search(
+        spend_grid=spend_grid,
+        incremental_outcome_grid=incremental_outcome_grid,
+        scenario=optimizer.FixedBudgetScenario(total_budget=2e7),
+    )
+
+    np.testing.assert_array_equal(optimal_spend, np.array([0, 20_000_000]))
+
+  def test_grid_search_target_roi_first_step_not_rejected_by_rounding(self):
+    # The target ROI (0.9) is unattainable. The first step's ROI (1/3) rounds
+    # down, so comparing the rounded step ROI against the exact total ROI would
+    # reject the first step and return zero spend. The best step must be taken.
+    channels = np.array(['ch1', 'ch2'])
+    coords = {
+        c.GRID_SPEND_INDEX: np.arange(0, 3),
+        c.CHANNEL: channels,
+    }
+    dims = [c.GRID_SPEND_INDEX, c.CHANNEL]
+    spend_grid = xr.DataArray(
+        np.array([
+            [0.0, 0.0],
+            [300.0, 300.0],
+            [600.0, 600.0],
+        ]),
+        coords=coords,
+        dims=dims,
+    )
+    incremental_outcome_grid = xr.DataArray(
+        np.array([
+            [0.0, 0.0],
+            [100.0, 0.0],
+            [150.0, 0.0],
+        ]),
+        coords=coords,
+        dims=dims,
+    )
+    grid = optimizer.OptimizationGrid(
+        historical_spend=np.zeros(len(channels)),
+        use_kpi=False,
+        use_posterior=True,
+        use_optimal_frequency=False,
+        max_frequency=None,
+        selected_geos=None,
+        start_date=None,
+        end_date=None,
+        gtol=0.5,
+        round_factor=-2,
+        optimal_frequency=None,
+        selected_times=None,
+        _grid_dataset=xr.Dataset({
+            c.SPEND_GRID: spend_grid,
+            c.INCREMENTAL_OUTCOME_GRID: incremental_outcome_grid,
+        }),
+    )
+
+    optimal_spend = grid._grid_search(
+        spend_grid=spend_grid,
+        incremental_outcome_grid=incremental_outcome_grid,
+        scenario=optimizer.FlexibleBudgetScenario(
+            target_metric=c.ROI, target_value=0.9
+        ),
+    )
+
+    np.testing.assert_array_equal(optimal_spend, np.array([300, 0]))
+
+  def test_grid_search_target_roi_continues_along_nearly_linear_curve(self):
+    # The target ROI (0.9) is unattainable. ch1's response curve is linear up
+    # to floating-point noise far below the grid's ROI precision, so this noise
+    # must not stop the search early.
+    channels = np.array(['ch1', 'ch2'])
+    coords = {
+        c.GRID_SPEND_INDEX: np.arange(0, 4),
+        c.CHANNEL: channels,
+    }
+    dims = [c.GRID_SPEND_INDEX, c.CHANNEL]
+    spend_grid = xr.DataArray(
+        np.array([
+            [0.0, 0.0],
+            [100.0, 100.0],
+            [200.0, 200.0],
+            [300.0, 300.0],
+        ]),
+        coords=coords,
+        dims=dims,
+    )
+    incremental_outcome_grid = xr.DataArray(
+        np.array([
+            [0.0, 0.0],
+            [50.0, 0.0],
+            [99.999999999, 0.0],
+            [149.999999998, 0.0],
+        ]),
+        coords=coords,
+        dims=dims,
+    )
+    grid = optimizer.OptimizationGrid(
+        historical_spend=np.zeros(len(channels)),
+        use_kpi=False,
+        use_posterior=True,
+        use_optimal_frequency=False,
+        max_frequency=None,
+        selected_geos=None,
+        start_date=None,
+        end_date=None,
+        gtol=0.1,
+        round_factor=-2,
+        optimal_frequency=None,
+        selected_times=None,
+        _grid_dataset=xr.Dataset({
+            c.SPEND_GRID: spend_grid,
+            c.INCREMENTAL_OUTCOME_GRID: incremental_outcome_grid,
+        }),
+    )
+
+    optimal_spend = grid._grid_search(
+        spend_grid=spend_grid,
+        incremental_outcome_grid=incremental_outcome_grid,
+        scenario=optimizer.FlexibleBudgetScenario(
+            target_metric=c.ROI, target_value=0.9
+        ),
+    )
+
+    np.testing.assert_array_equal(optimal_spend, np.array([300, 0]))
+
   @mock.patch.object(analyzer.Analyzer, 'incremental_outcome', autospec=True)
   def test_optimizer_budget_with_specified_budget(
       self, mock_incremental_outcome
@@ -5686,8 +5858,59 @@ class OptimizerHelperTest(parameterized.TestCase):
         incremental_outcome,
         roi_grid_point,
         scenario,
+        roi_decimals=8,
     )
     self.assertEqual(exceeds, expected_output)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='max_abs_above_one_clamped',
+          roi_grid=np.array([[5.0, 0.1], [2.0, 0.0]]),
+          expected=8,
+      ),
+      dict(
+          testcase_name='max_abs_exactly_one',
+          roi_grid=np.array([[1.0, 0.5]]),
+          expected=8,
+      ),
+      dict(
+          testcase_name='max_abs_below_one',
+          roi_grid=np.array([[0.5, 0.1]]),
+          expected=9,
+      ),
+      dict(
+          testcase_name='small_marginal_rois',
+          roi_grid=np.array([[1.267e-8, 6.504e-9]]),
+          expected=16,
+      ),
+      dict(
+          testcase_name='negative_roi_sets_magnitude',
+          roi_grid=np.array([[-3e-5, 1e-6]]),
+          expected=13,
+      ),
+      dict(
+          testcase_name='ignores_nan_and_inf',
+          roi_grid=np.array([[np.nan, 0.5], [np.inf, -np.inf]]),
+          expected=9,
+      ),
+      dict(
+          testcase_name='all_zero',
+          roi_grid=np.zeros((2, 2)),
+          expected=8,
+      ),
+      dict(
+          testcase_name='all_nan',
+          roi_grid=np.full((2, 2), np.nan),
+          expected=8,
+      ),
+      dict(
+          testcase_name='empty',
+          roi_grid=np.zeros((0, 2)),
+          expected=8,
+      ),
+  )
+  def test_roi_grid_rounding_decimals(self, roi_grid, expected):
+    self.assertEqual(optimizer._roi_grid_rounding_decimals(roi_grid), expected)
 
 
 class OptimizerKPITest(parameterized.TestCase):
