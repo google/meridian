@@ -808,6 +808,64 @@ class WeeklyOptimizationGridTest(parameterized.TestCase):
           max_budget_percent_decrease=max_budget_percent_decrease,
       )
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='bounds_not_multiples_of_step',
+          lower=0.075,
+          upper=0.215,
+          multiplier_step=0.01,
+          expected=np.round(np.arange(7, 23) * 0.01, 6),
+      ),
+      dict(
+          testcase_name='bounds_multiples_of_step_with_float_error',
+          lower=(1 - 0.9) * (1 - 0.3),
+          upper=(1 + 0.8) * (1 + 0.3),
+          multiplier_step=0.01,
+          expected=np.round(np.arange(7, 235) * 0.01, 6),
+      ),
+      dict(
+          testcase_name='lower_below_step_rounds_to_zero',
+          lower=0.07,
+          upper=2.6,
+          multiplier_step=0.5,
+          expected=np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]),
+      ),
+      dict(
+          testcase_name='zero_lower',
+          lower=0.0,
+          upper=1.0,
+          multiplier_step=0.25,
+          expected=np.array([0.0, 0.25, 0.5, 0.75, 1.0]),
+      ),
+      dict(
+          testcase_name='negative_lower_clamped_to_zero',
+          lower=-0.3,
+          upper=0.5,
+          multiplier_step=0.25,
+          expected=np.array([0.0, 0.25, 0.5]),
+      ),
+  )
+  def test_spend_multiplier_grid(self, lower, upper, multiplier_step, expected):
+    grid_cls = weekly_optimization_grid.WeeklyOptimizationGrid
+    mults = grid_cls._spend_multiplier_grid(
+        lower=lower, upper=upper, multiplier_step=multiplier_step
+    )
+    np.testing.assert_array_equal(mults, expected)
+
+  def test_create_spend_multipliers_are_multiples_of_step(self):
+    weekly_grid = weekly_optimization_grid.WeeklyOptimizationGrid.create(
+        self.budget_optimizer_media_only._analyzer,
+        multiplier_step=0.05,
+        max_budget_percent_decrease=0.85,
+        max_constraint_variation=0.5,
+        use_posterior=True,
+    )
+    assert weekly_grid.incremental_outcome is not None
+    np.testing.assert_array_equal(
+        weekly_grid.incremental_outcome[c.SPEND_MULTIPLIER].values,
+        np.round(np.arange(1, 61) * 0.05, 6),
+    )
+
   def test_create_invalid_max_budget_percent_increase_raises_error(
       self,
   ):

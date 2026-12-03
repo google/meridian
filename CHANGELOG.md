@@ -23,6 +23,9 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   `WeeklyOptimizationGrid.create` now builds the spend multiplier grid from
+    multiples of `multiplier_step`, rounding the lower bound down and the upper
+    bound up to the step, and never below 0.
 *   Format MAPE and wMAPE in the model fit metrics table of the model results
     summary with two decimal places, such as `2.43%`.
 *   Fix budget optimization reallocating spend to channels with lower marginal

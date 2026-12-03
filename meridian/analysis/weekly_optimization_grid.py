@@ -43,17 +43,17 @@ class WeeklyOptimizationGrid:
       impression-based paid media channels. `None` if the model has no media
       channels.
     rf_incremental_outcome: xr.DataArray of shape `(n_rf_channels,
-      n_frequencies, n_times)` containing the incremental outcome of every
-      reach and frequency channel at historical spend (spend multiplier `1.0`)
-      for each candidate frequency. Impressions are held fixed as frequency
-      varies, so reach is `impressions / frequency`. Since the RF incremental
-      outcome is linear in reach (and therefore spend) for a fixed frequency,
-      the outcome at any spend multiplier `M` is `M` times this value. The
-      optimal frequency for an optimization period is resolved at
-      `to_optimization_grid` time by maximizing the outcome summed over the
-      selected weeks. If `use_optimal_frequency` is `False`, the frequency
-      dimension has a single `NaN` coordinate and holds the outcome at
-      historical frequency. `None` if the model has no RF channels.
+      n_frequencies, n_times)` containing the incremental outcome of every reach
+      and frequency channel at historical spend (spend multiplier `1.0`) for
+      each candidate frequency. Impressions are held fixed as frequency varies,
+      so reach is `impressions / frequency`. Since the RF incremental outcome is
+      linear in reach (and therefore spend) for a fixed frequency, the outcome
+      at any spend multiplier `M` is `M` times this value. The optimal frequency
+      for an optimization period is resolved at `to_optimization_grid` time by
+      maximizing the outcome summed over the selected weeks. If
+      `use_optimal_frequency` is `False`, the frequency dimension has a single
+      `NaN` coordinate and holds the outcome at historical frequency. `None` if
+      the model has no RF channels.
     nonoptimized_spend: xr.DataArray of shape `(n_paid_channels, n_times)`
       containing non-aggregated spend allocation for all paid channels.
     use_kpi: Whether using generic KPI or revenue.
@@ -126,14 +126,18 @@ class WeeklyOptimizationGrid:
         channel, must be non-negative. Defaults to 0.3.
       multiplier_step: Multiplier step size (delta) for the spend multiplier
         grid. If None, it is dynamically computed based on default tolerance.
-        Defaults to None.
+        The grid consists of multiples of the step, from the largest multiple at
+        or below `(1 - max_budget_percent_decrease) * (1 -
+        max_constraint_variation)` to the smallest multiple at or above `(1 +
+        max_budget_percent_increase) * (1 + max_constraint_variation)`. Defaults
+        to None.
       batch_size: Maximum number of grid points to process in each batch to
         avoid memory exhaustion. Grid points are spend multipliers for
         impression-based media channels and candidate frequencies for reach and
         frequency channels. Defaults to 10.
       use_optimal_frequency: Whether to precompute RF outcomes over a grid of
-        candidate frequencies so that the optimal frequency can be resolved
-        for any optimization period. If `False`, RF outcomes are computed at
+        candidate frequencies so that the optimal frequency can be resolved for
+        any optimization period. If `False`, RF outcomes are computed at
         historical frequency. Defaults to True.
       max_frequency: Maximum frequency value used for the candidate frequency
         grid. If `None`, the maximum historical frequency of the model input
@@ -223,19 +227,15 @@ class WeeklyOptimizationGrid:
     ).transpose(c.CHANNEL, c.TIME)
     n_times = len(all_times)
 
-    bounds = (
-        (1 - max_budget_percent_decrease) * (1 - max_constraint_variation),
-        (1 + max_budget_percent_increase) * (1 + max_constraint_variation),
-    )
-    lower, upper = bounds
-
     if multiplier_step is None:
       multiplier_step = 0.0001 * (1 - max_budget_percent_decrease)
 
-    # Generate steps carefully matching numpy arange bounds.
-    mults = np.round(
-        np.arange(lower, upper + multiplier_step / 2.0, multiplier_step),
-        decimals=6,
+    mults = cls._spend_multiplier_grid(
+        lower=(1 - max_budget_percent_decrease)
+        * (1 - max_constraint_variation),
+        upper=(1 + max_budget_percent_increase)
+        * (1 + max_constraint_variation),
+        multiplier_step=multiplier_step,
     )
 
     channel_multipliers = {channel: mults for channel in channels}
@@ -494,6 +494,31 @@ class WeeklyOptimizationGrid:
     )
 
   @staticmethod
+  def _spend_multiplier_grid(
+      *, lower: float, upper: float, multiplier_step: float
+  ) -> np.ndarray:
+    """Builds a spend multiplier grid of multiples of `multiplier_step`.
+
+    The grid spans from the largest multiple of `multiplier_step` at or below
+    `lower`, but not below 0, to the smallest multiple at or above `upper`.
+
+    Args:
+      lower: The minimum spend multiplier to cover.
+      upper: The maximum spend multiplier to cover.
+      multiplier_step: The spacing between consecutive spend multipliers.
+
+    Returns:
+      A sorted array of spend multipliers rounded to 6 decimal places.
+    """
+    # Absorbs floating point error in the division.
+    tolerance = 1e-9
+    lower_index = max(0, int(np.floor(lower / multiplier_step + tolerance)))
+    upper_index = int(np.ceil(upper / multiplier_step - tolerance))
+    return np.round(
+        np.arange(lower_index, upper_index + 1) * multiplier_step, decimals=6
+    )
+
+  @staticmethod
   def _aggregate_incremental_outcome(
       effect_diff: backend.Tensor,
       beta: backend.Tensor,
@@ -507,8 +532,8 @@ class WeeklyOptimizationGrid:
 
     Args:
       effect_diff: Tensor of shape `(n_chains, n_draws, n_geos, n_times,
-        n_channels)` with the difference of the adstock/Hill transformed
-        effects between the scenario and the zero-media counterfactual.
+        n_channels)` with the difference of the adstock/Hill transformed effects
+        between the scenario and the zero-media counterfactual.
       beta: Tensor of shape `(n_chains, n_draws, n_geos, n_channels)` with the
         channel coefficients.
       revenue_per_kpi: Tensor of shape `(n_geos, n_selected_times)`.
