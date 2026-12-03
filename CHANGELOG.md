@@ -23,6 +23,17 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Add time-varying media effects via `ModelSpec.changepoints` (for example,
+    `ModelSpec(changepoints={'TV': ['2024-12-30']})`) to estimate separate
+    effects per time interval for paid media and reach-and-frequency channels,
+    along with `changepoint_media_prior_type`, `changepoint_rf_prior_type`,
+    `changepoint_media_effects_dist`, and `PriorDistribution` priors `zeta_m`
+    and `zeta_rf`. `BudgetOptimizer.optimize()` and
+    `create_optimization_grid()` add `changepoint_effect` (from
+    `meridian.analysis.changepoint_effects`, defaulting to `Latest()`), and
+    `MediaSummary.plot_roi_over_time()` plots per-interval ROI (also shown in
+    the Model Results Summary report). Models without `changepoints` are
+    unaffected.
 *   `WeeklyOptimizationGrid.create` accepts `max_budget_percent_decrease=1`.
     A non-positive `multiplier_step` now raises a `ValueError`.
 *   `WeeklyOptimizationGrid.create` now builds the spend multiplier grid from
@@ -58,6 +69,11 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 *   Extend `experiment_end_date` in `resolve_meridian_geox_source` by
     `interval_days - 1` days so weekly Meridian GeoX `AnalysisResult` inputs
     cover the full final experiment week during calibration.
+*   Fix `ModelReviewer` reporting a paid media or reach and frequency channel as
+    calibrated when the model doesn't use the channel's calibrated ROI prior,
+    because the channel's prior type isn't `'roi'` (for example, a calibrated
+    `roi_m` prior with `media_prior_type='mroi'`). Such a channel is no longer
+    reported as calibrated or shown in the calibration overview.
 
 ## [2.2.2] - 2026-11-25
 

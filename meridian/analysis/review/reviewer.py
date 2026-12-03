@@ -485,12 +485,35 @@ class ModelReviewer:
         calibration_overview_data=self._get_calibration_overview_data(),
     )
 
+  def _has_roi_prior(self, is_rf: bool, n_channels: int) -> np.ndarray:
+    """Returns which paid media or RF channels have an ROI prior.
+
+    A channel whose prior type isn't ROI doesn't use the ROI prior. A calibrated
+    ROI prior doesn't calibrate such a channel, and the channel has no ROI
+    posterior draws to compare with its experiments.
+
+    Args:
+      is_rf: Whether to use the RF channels rather than the media channels.
+      n_channels: The number of channels of the type.
+
+    Returns:
+      A boolean array with one value per channel of the type.
+    """
+    has_roi_prior = self._model_context._channels_using_prior_type(  # pylint: disable=protected-access
+        is_rf, constants.TREATMENT_PRIOR_TYPE_ROI
+    )
+    # The `isinstance` check is needed because tests here and downstream often
+    # pass mock model contexts, whose methods don't return arrays.
+    if not isinstance(has_roi_prior, np.ndarray):
+      return np.ones(n_channels, dtype=bool)
+    return has_roi_prior
+
   def _get_calibration_status_by_channel(self) -> dict[str, bool]:
     """Returns a mapping of channel name to whether it is calibrated."""
     status_map = {}
     input_data = self._model_context.input_data
 
-    def _update_status_map(channel_coord: str, roi_attr: str):
+    def _update_status_map(channel_coord: str, roi_attr: str, is_rf: bool):
       if (coord_data := getattr(input_data, channel_coord, None)) is not None:
         channels = coord_data.values.tolist()
         prior = getattr(self._model_context.model_spec, constants.PRIOR, None)
@@ -499,11 +522,12 @@ class ModelReviewer:
           calib_status = roi_dist.get_calibration_status()
         else:
           calib_status = [False] * len(channels)
-        for ch, is_calib in zip(channels, calib_status):
-          status_map[ch] = bool(is_calib)
+        has_roi_prior = self._has_roi_prior(is_rf, len(channels))
+        for idx, (ch, is_calib) in enumerate(zip(channels, calib_status)):
+          status_map[ch] = bool(is_calib) and bool(has_roi_prior[idx])
 
-    _update_status_map(constants.MEDIA_CHANNEL, constants.ROI_M)
-    _update_status_map(constants.RF_CHANNEL, constants.ROI_RF)
+    _update_status_map(constants.MEDIA_CHANNEL, constants.ROI_M, is_rf=False)
+    _update_status_map(constants.RF_CHANNEL, constants.ROI_RF, is_rf=True)
 
     return status_map
 
@@ -515,17 +539,21 @@ class ModelReviewer:
       return []
 
     channels_with_experiments = []
-    for coord, attr in [
-        (constants.MEDIA_CHANNEL, constants.ROI_M),
-        (constants.RF_CHANNEL, constants.ROI_RF),
+    for coord, attr, is_rf in [
+        (constants.MEDIA_CHANNEL, constants.ROI_M, False),
+        (constants.RF_CHANNEL, constants.ROI_RF, True),
     ]:
       if getattr(input_data, coord, None) is None:
         continue
 
       roi_dist = getattr(prior, attr, None)
       if isinstance(roi_dist, calibration_base.CalibratedDistribution):
+        outputs = roi_dist.calibration_outputs
+        has_roi_prior = self._has_roi_prior(is_rf, len(outputs))
         channels_with_experiments.extend(
-            out.channel_name for out in roi_dist.calibration_outputs if out
+            out.channel_name
+            for idx, out in enumerate(outputs)
+            if out and has_roi_prior[idx]
         )
 
     return channels_with_experiments
@@ -542,18 +570,20 @@ class ModelReviewer:
     prior = self._model_context.model_spec.prior
 
     overview_data = []
-    for coord_name, param_name, coord_data, spend_data in [
+    for coord_name, param_name, coord_data, spend_data, is_rf in [
         (
             constants.MEDIA_CHANNEL,
             constants.ROI_M,
             input_data.media_channel,
             input_data.media_spend,
+            False,
         ),
         (
             constants.RF_CHANNEL,
             constants.ROI_RF,
             input_data.rf_channel,
             input_data.rf_spend,
+            True,
         ),
     ]:
       roi_dist = getattr(prior, param_name, None)
@@ -568,8 +598,9 @@ class ModelReviewer:
       total_spend = spend_data.sum(
           dim=[d for d in spend_data.dims if d != coord_name]
       )
+      has_roi_prior = self._has_roi_prior(is_rf, len(channel_names))
       for idx, out in enumerate(roi_dist.calibration_outputs):
-        if out is None:
+        if out is None or not has_roi_prior[idx]:
           continue
         coord_val = channel_names[idx]
         ch_name = getattr(out, review_constants.CHANNEL_NAME, None) or coord_val

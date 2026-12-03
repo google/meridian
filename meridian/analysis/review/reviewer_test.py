@@ -28,6 +28,7 @@ from meridian.analysis.review import constants as review_constants
 from meridian.analysis.review import results
 from meridian.analysis.review import reviewer
 from meridian.data import input_data
+from meridian.data import test_utils as data_test_utils
 from meridian.model import context
 from meridian.model import prior_distribution
 from meridian.model import spec as model_spec_module
@@ -1849,6 +1850,202 @@ class CalibrationOverviewDataTest(CalibrationRecommendationReviewerTest):
       )
       np.testing.assert_array_equal(item.posterior_samples, exp_post)
 
+
+def _calibrated_roi_prior(
+    channels: list[str], is_calibrated: list[bool]
+) -> calibration_base.CalibratedDistribution:
+  """Returns an ROI prior that experiments calibrate for some channels.
+
+  Args:
+    channels: The names of the channels of a type.
+    is_calibrated: Whether each channel is calibrated.
+  """
+  outputs = []
+  for channel, calibrated in zip(channels, is_calibrated, strict=True):
+    if not calibrated:
+      outputs.append(None)
+      continue
+    experiment_result = calibration_base.ExperimentResult(
+        point_estimate=1.0, standard_error=0.2
+    )
+    outputs.append(
+        calibration_base.CalibrationOutput(
+            channel_name=channel,
+            baseline_prior=None,
+            intermediary_prior=_roi_prior(),
+            experiments=[
+                calibration_base.CalibratedExperiment(
+                    source_type=calibration_base.SourceType.MERIDIAN_GEOX,
+                    raw_experiment_result=experiment_result,
+                    adjusted_experiment_result=experiment_result,
+                    tau_spend=0.0,
+                    tau_recency=0.0,
+                    tau_duration=0.0,
+                    gamma_duration=1.0,
+                )
+            ],
+        )
+    )
+  return calibration_base.CalibratedDistribution(
+      distributions=[_roi_prior() for _ in channels],
+      is_calibrated=is_calibrated,
+      calibration_outputs=outputs,
+  )
+
+
+def _roi_prior() -> backend.tfd.Distribution:
+  """Returns an ROI prior for one channel."""
+  return backend.tfd.LogNormal(
+      backend.np_float_dtype(0.2), backend.np_float_dtype(0.9)
+  )
+
+
+class CalibrationWithoutRoiPriorTest(parameterized.TestCase):
+  """Tests the calibration summary of channels that don't use their ROI prior."""
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls._input_data = data_test_utils.sample_input_data_revenue(
+        n_geos=2,
+        n_times=12,
+        n_media_times=14,
+        n_controls=1,
+        n_media_channels=3,
+        n_rf_channels=2,
+        seed=0,
+    )
+    paid_channels = cls._input_data.get_all_paid_channels().tolist()
+    cls._media = paid_channels[:3]
+    cls._rf = paid_channels[3:]
+    # The first two media channels and the first RF channel are calibrated.
+    cls._prior = prior_distribution.PriorDistribution(
+        roi_m=_calibrated_roi_prior(cls._media, [True, True, False]),
+        roi_rf=_calibrated_roi_prior(cls._rf, [True, False]),
+    )
+
+  def _reviewer(
+      self, model_spec: model_spec_module.ModelSpec, roi_channels: list[str]
+  ) -> reviewer.ModelReviewer:
+    """Returns a reviewer of a model with the ROI draws the samplers store.
+
+    Args:
+      model_spec: The model spec.
+      roi_channels: The paid channels with an ROI prior. `roi_m` and `roi_rf`
+        have draws for these channels and NaN for the other channels of their
+        type. A channel type where no channel has an ROI prior has no ROI
+        parameter.
+    """
+    data_vars = {}
+    for name, channel_dim, channels in (
+        (constants.ROI_M, constants.MEDIA_CHANNEL, self._media),
+        (constants.ROI_RF, constants.RF_CHANNEL, self._rf),
+    ):
+      has_roi_prior = np.isin(channels, roi_channels)
+      if has_roi_prior.any():
+        draws = np.where(has_roi_prior, np.ones((2, 5, len(channels))), np.nan)
+        data_vars[name] = xr.DataArray(
+            draws,
+            coords={channel_dim: channels},
+            dims=[constants.CHAIN, constants.DRAW, channel_dim],
+        )
+    return reviewer.ModelReviewer(
+        model_context=context.ModelContext(
+            input_data=self._input_data, model_spec=model_spec
+        ),
+        inference_data=az.InferenceData(posterior=xr.Dataset(data_vars)),
+        post_convergence_checks=immutabledict.immutabledict({}),
+    )
+
+  def test_channel_with_changepoints_and_non_roi_prior_is_not_calibrated(self):
+    # The first media channel has a changepoint and an mROI prior, so it
+    # doesn't use its calibrated ROI prior.
+    dates = self._input_data.time.values.tolist()
+    review = self._reviewer(
+        model_spec_module.ModelSpec(
+            prior=self._prior,
+            changepoints={self._media[0]: [dates[4]]},
+            knots=1,
+            changepoint_media_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI,
+        ),
+        roi_channels=self._media[1:] + self._rf,
+    )
+
+    self.assertEqual(
+        review._get_calibration_status_by_channel(),
+        {
+            self._media[0]: False,
+            self._media[1]: True,
+            self._media[2]: False,
+            self._rf[0]: True,
+            self._rf[1]: False,
+        },
+    )
+    self.assertEqual(
+        review._get_calibrated_channels_with_experiments(),
+        [self._media[1], self._rf[0]],
+    )
+    overview_data = review._get_calibration_overview_data()
+    self.assertCountEqual(
+        [channel_data.channel_name for channel_data in overview_data],
+        [self._media[1], self._rf[0]],
+    )
+    for channel_data in overview_data:
+      self.assertTrue(np.isfinite(channel_data.posterior_samples).all())
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='media',
+          media_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI,
+          rf_prior_type=constants.TREATMENT_PRIOR_TYPE_ROI,
+          roi_channels=['rf_ch_0', 'rf_ch_1'],
+          calibrated_channels=['rf_ch_0'],
+      ),
+      dict(
+          testcase_name='rf',
+          media_prior_type=constants.TREATMENT_PRIOR_TYPE_ROI,
+          rf_prior_type=constants.TREATMENT_PRIOR_TYPE_CONTRIBUTION,
+          roi_channels=['ch_0', 'ch_1', 'ch_2'],
+          calibrated_channels=['ch_0', 'ch_1'],
+      ),
+  )
+  def test_channel_type_with_non_roi_prior_is_not_calibrated(
+      self,
+      media_prior_type: str,
+      rf_prior_type: str,
+      roi_channels: list[str],
+      calibrated_channels: list[str],
+  ):
+    # No channel of the type uses the calibrated ROI prior, so the posterior has
+    # no ROI parameter for the type.
+    review = self._reviewer(
+        model_spec_module.ModelSpec(
+            prior=self._prior,
+            knots=1,
+            media_prior_type=media_prior_type,
+            rf_prior_type=rf_prior_type,
+        ),
+        roi_channels=roi_channels,
+    )
+
+    self.assertEqual(
+        review._get_calibration_status_by_channel(),
+        {
+            channel: channel in calibrated_channels
+            for channel in self._media + self._rf
+        },
+    )
+    self.assertEqual(
+        review._get_calibrated_channels_with_experiments(), calibrated_channels
+    )
+    self.assertCountEqual(
+        [
+            channel_data.channel_name
+            for channel_data in review._get_calibration_overview_data()
+        ],
+        calibrated_channels,
+    )
+
+
 if __name__ == '__main__':
   absltest.main()
-

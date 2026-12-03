@@ -24,6 +24,7 @@ import warnings
 from absl.testing import absltest
 from absl.testing import parameterized
 import arviz as az
+from meridian import analysis as meridian_analysis
 from meridian import backend
 from meridian import constants
 from meridian.analysis import analyzer
@@ -6336,7 +6337,7 @@ class AnalyzerChangepointsTest(backend_test_utils.MeridianTestCase):
     ]
     mmm = model.Meridian(
         input_data=data,
-        model_spec=spec._ModelSpecWithChangepoints(changepoints=changepoints),
+        model_spec=spec.ModelSpec(changepoints=changepoints),
     )
     mmm.sample_prior(n_draws=4, seed=1)
     return mmm
@@ -6622,7 +6623,7 @@ class AnalyzerChangepointsTest(backend_test_utils.MeridianTestCase):
   def test_changepoint_channels_without_media_changepoints(self):
     model_context = context.ModelContext(
         input_data=self.data,
-        model_spec=spec._ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={self.rf_channel: [self.times[3]]}
         ),
     )
@@ -6632,6 +6633,9 @@ class AnalyzerChangepointsTest(backend_test_utils.MeridianTestCase):
         )._changepoint_channels,
         [self.rf_channel],
     )
+
+  def test_changepoint_effects_is_exported_on_analysis(self):
+    self.assertIs(meridian_analysis.changepoint_effects, changepoint_effects)
 
   def test_expected_outcome_uses_each_time_periods_coefficient(self):
     prior = self._prior()

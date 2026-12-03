@@ -564,12 +564,10 @@ def _serialize_changepoints(
     obj: The model spec being serialized.
     proto: The proto to write into.
   """
-  if not isinstance(obj, spec._ModelSpecWithChangepoints) or (  # pylint: disable=protected-access
-      not obj.changepoints
-  ):
+  if not obj.changepoints:
     return
   for channel, dates in obj.changepoints.items():
-    # `_ModelSpecWithChangepoints` stores the dates as `datetime.date`.
+    # `ModelSpec` stores the dates as `datetime.date`.
     proto.changepoints[channel].dates.extend(
         time_record.to_date_proto(cast(datetime.date, date)) for date in dates
     )
@@ -593,8 +591,9 @@ def _deserialize_changepoints(
     serialized: The `Hyperparameters` proto to read.
 
   Returns:
-    The arguments of `spec._ModelSpecWithChangepoints` that `serialized` sets.
-    Empty if it sets none, which means a model without time-varying effects.
+    The time-varying media effects arguments of `spec.ModelSpec` that
+    `serialized` sets. Empty if it sets none, which means a model without
+    time-varying effects.
   """
   kwargs = {}
   if serialized.changepoints:
@@ -786,9 +785,7 @@ class HyperparametersSerde(
         time coordinates.
 
     Returns:
-      A Meridian model spec container. It is a
-      `spec._ModelSpecWithChangepoints` if `serialized` has changepoints or
-      sets one of their settings. An unspecified prior type counts as unset.
+      A Meridian model spec container.
 
     Raises:
       ValueError: If `serialized` carries a declarative date-range
@@ -927,13 +924,7 @@ class HyperparametersSerde(
     else:
       saturation_spec = sc.DEFAULT_SATURATION
 
-    changepoint_kwargs = _deserialize_changepoints(serialized)
-    model_spec_class = (
-        spec._ModelSpecWithChangepoints  # pylint: disable=protected-access
-        if changepoint_kwargs
-        else spec.ModelSpec
-    )
-    return model_spec_class(
+    return spec.ModelSpec(
         media_effects_dist=media_effects_converter.from_proto(
             serialized.media_effects_dist
         ),
@@ -979,5 +970,5 @@ class HyperparametersSerde(
         non_media_population_scaling_id=non_media_population_scaling_id,
         adstock_decay_spec=adstock_decay_spec,
         saturation_spec=saturation_spec,
-        **changepoint_kwargs,
+        **_deserialize_changepoints(serialized),
     )

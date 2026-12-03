@@ -1478,7 +1478,7 @@ class SummarizerTest(parameterized.TestCase):
 
   def test_roi_over_time_chart_for_a_model_with_changepoints(self):
     self.analyzer._has_changepoints = True  # pylint: disable=protected-access
-    self.media_summary._plot_roi_over_time().to_json.return_value = (  # pylint: disable=protected-access
+    self.media_summary.plot_roi_over_time().to_json.return_value = (
         '["roi_over_time"]'
     )
 
@@ -1508,7 +1508,7 @@ class SummarizerTest(parameterized.TestCase):
             summary_text.CPIK_CHANNEL_CHART_ID,
         ],
     )
-    # The chart is drawn from `_plot_roi_over_time`.
+    # The chart is drawn from `plot_roi_over_time`.
     script_texts = [
         script.text or ''
         for script in self._performance_breakdown_card(
@@ -1541,7 +1541,7 @@ class SummarizerTest(parameterized.TestCase):
   )
   def test_roi_over_time_chart_note(self, selected_times, expected_start):
     self.analyzer._has_changepoints = True  # pylint: disable=protected-access
-    self.media_summary._plot_roi_over_time().to_json.return_value = '[]'  # pylint: disable=protected-access
+    self.media_summary.plot_roi_over_time().to_json.return_value = '[]'
     self.mock_meridian_revenue.expand_selected_time_dims.return_value = (
         selected_times
     )
@@ -1605,7 +1605,7 @@ class SummarizerTest(parameterized.TestCase):
             summary_text.CPIK_CHANNEL_CHART_ID,
         ],
     )
-    self.media_summary._plot_roi_over_time.assert_not_called()  # pylint: disable=protected-access
+    self.media_summary.plot_roi_over_time.assert_not_called()
 
 
 if __name__ == '__main__':

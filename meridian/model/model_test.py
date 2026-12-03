@@ -639,7 +639,7 @@ class ModelTest(
     date = data.time_coordinates.all_dates[50]
     meridian = model.Meridian(
         input_data=data,
-        model_spec=spec._ModelSpecWithChangepoints(  # pylint: disable=protected-access
+        model_spec=spec.ModelSpec(
             changepoints={channel: [date]}, knots=[0, 50, 100]
         ),
     )
@@ -663,7 +663,7 @@ class ModelTest(
     date = data.time_coordinates.all_dates[50]
     meridian = model.Meridian(
         input_data=data,
-        model_spec=spec._ModelSpecWithChangepoints(  # pylint: disable=protected-access
+        model_spec=spec.ModelSpec(
             changepoints={media: [date], rf: [date]}
         ),
     )
