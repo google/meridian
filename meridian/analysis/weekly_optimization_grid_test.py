@@ -788,10 +788,6 @@ class WeeklyOptimizationGridTest(parameterized.TestCase):
           max_budget_percent_decrease=-0.1,
       ),
       dict(
-          testcase_name='decrease_equals_one',
-          max_budget_percent_decrease=1.0,
-      ),
-      dict(
           testcase_name='decrease_greater_than_one',
           max_budget_percent_decrease=1.5,
       ),
@@ -801,11 +797,26 @@ class WeeklyOptimizationGridTest(parameterized.TestCase):
   ):
     with self.assertRaisesRegex(
         ValueError,
-        '`max_budget_percent_decrease` must be in the range \\[0, 1\\)\\.',
+        '`max_budget_percent_decrease` must be in the range \\[0, 1\\]\\.',
     ):
       weekly_optimization_grid.WeeklyOptimizationGrid.create(
           self.budget_optimizer_media_only._analyzer,
           max_budget_percent_decrease=max_budget_percent_decrease,
+      )
+
+  @parameterized.named_parameters(
+      dict(testcase_name='zero', multiplier_step=0.0),
+      dict(testcase_name='negative', multiplier_step=-0.1),
+  )
+  def test_create_non_positive_multiplier_step_raises_error(
+      self, multiplier_step
+  ):
+    with self.assertRaisesRegex(
+        ValueError, '`multiplier_step` must be positive'
+    ):
+      weekly_optimization_grid.WeeklyOptimizationGrid.create(
+          self.budget_optimizer_media_only._analyzer,
+          multiplier_step=multiplier_step,
       )
 
   @parameterized.named_parameters(
@@ -864,6 +875,70 @@ class WeeklyOptimizationGridTest(parameterized.TestCase):
     np.testing.assert_array_equal(
         weekly_grid.incremental_outcome[c.SPEND_MULTIPLIER].values,
         np.round(np.arange(1, 61) * 0.05, 6),
+    )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='decrease_half',
+          max_budget_percent_decrease=0.5,
+          expected_step=5e-5,
+      ),
+      dict(
+          testcase_name='decrease_default',
+          max_budget_percent_decrease=0.9,
+          expected_step=1e-5,
+      ),
+      dict(
+          testcase_name='decrease_above_default',
+          max_budget_percent_decrease=0.95,
+          expected_step=1e-5,
+      ),
+      dict(
+          testcase_name='decrease_equals_one',
+          max_budget_percent_decrease=1.0,
+          expected_step=1e-5,
+      ),
+  )
+  def test_create_default_multiplier_step_value(
+      self, max_budget_percent_decrease, expected_step
+  ):
+    def fake_compute_batch(
+        *, multiplier_batch, media_base_scaled, n_times, **_
+    ):
+      n_channels = media_base_scaled.shape[-1]
+      return np.zeros((len(multiplier_batch), n_times, n_channels))
+
+    grid_cls = weekly_optimization_grid.WeeklyOptimizationGrid
+    with mock.patch.object(
+        grid_cls, '_compute_batch', side_effect=fake_compute_batch
+    ):
+      weekly_grid = grid_cls.create(
+          self.budget_optimizer_media_only._analyzer,
+          max_budget_percent_decrease=max_budget_percent_decrease,
+          max_budget_percent_increase=0.0,
+          max_constraint_variation=0.0,
+          batch_size=10_000,
+          use_posterior=True,
+      )
+    self.assertAlmostEqual(weekly_grid.multiplier_step, expected_step)
+    assert weekly_grid.incremental_outcome is not None
+    mults = weekly_grid.incremental_outcome[c.SPEND_MULTIPLIER].values
+    self.assertAlmostEqual(mults[1] - mults[0], expected_step)
+
+  def test_create_decrease_equals_one(self):
+    weekly_grid = weekly_optimization_grid.WeeklyOptimizationGrid.create(
+        self.budget_optimizer_media_only._analyzer,
+        multiplier_step=0.5,
+        max_budget_percent_decrease=1.0,
+        use_posterior=True,
+    )
+    assert weekly_grid.incremental_outcome is not None
+    mults = weekly_grid.incremental_outcome[c.SPEND_MULTIPLIER].values
+    self.assertEqual(mults[0], 0.0)
+    np.testing.assert_allclose(
+        weekly_grid.incremental_outcome.sel({c.SPEND_MULTIPLIER: 0.0}).values,
+        0.0,
+        atol=1e-6,
     )
 
   def test_create_invalid_max_budget_percent_increase_raises_error(

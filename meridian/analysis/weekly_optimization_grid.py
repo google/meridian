@@ -119,18 +119,18 @@ class WeeklyOptimizationGrid:
         impact. Otherwise, the incremental outcome is derived from the revenue
         impact. Defaults to False.
       max_budget_percent_decrease: Maximum budget decrease allowed, must be in
-        the range [0, 1). Defaults to 0.9.
+        the range [0, 1]. Defaults to 0.9.
       max_budget_percent_increase: Maximum budget increase allowed, must be
         non-negative. Defaults to 1.0.
       max_constraint_variation: Maximum constraint variation allowed for each
         channel, must be non-negative. Defaults to 0.3.
       multiplier_step: Multiplier step size (delta) for the spend multiplier
-        grid. If None, it is dynamically computed based on default tolerance.
-        The grid consists of multiples of the step, from the largest multiple at
-        or below `(1 - max_budget_percent_decrease) * (1 -
-        max_constraint_variation)` to the smallest multiple at or above `(1 +
-        max_budget_percent_increase) * (1 + max_constraint_variation)`. Defaults
-        to None.
+        grid, must be positive. If None, it is `0.0001 * max(1 -
+        max_budget_percent_decrease, 0.1)`. The grid consists of multiples of
+        the step, from the largest multiple at or below `(1 -
+        max_budget_percent_decrease) * (1 - max_constraint_variation)` to the
+        smallest multiple at or above `(1 + max_budget_percent_increase) * (1 +
+        max_constraint_variation)`. Defaults to None.
       batch_size: Maximum number of grid points to process in each batch to
         avoid memory exhaustion. Grid points are spend multipliers for
         impression-based media channels and candidate frequencies for reach and
@@ -155,9 +155,9 @@ class WeeklyOptimizationGrid:
     optimizer._raise_if_changepoints(  # pylint: disable=protected-access
         analyzer.model_context.model_spec, '`WeeklyOptimizationGrid`'
     )
-    if not 0.0 <= max_budget_percent_decrease < 1.0:
+    if not 0.0 <= max_budget_percent_decrease <= 1.0:
       raise ValueError(
-          '`max_budget_percent_decrease` must be in the range [0, 1).'
+          '`max_budget_percent_decrease` must be in the range [0, 1].'
           f' Got {max_budget_percent_decrease}.'
       )
     if max_budget_percent_increase < 0.0:
@@ -169,6 +169,12 @@ class WeeklyOptimizationGrid:
       raise ValueError(
           '`max_constraint_variation` must be non-negative. Got'
           f' {max_constraint_variation}.'
+      )
+    if multiplier_step is None:
+      multiplier_step = 0.0001 * max(1 - max_budget_percent_decrease, 0.1)
+    if multiplier_step <= 0.0:
+      raise ValueError(
+          f'`multiplier_step` must be positive. Got {multiplier_step}.'
       )
 
     if chains_per_batch is not None and chains_per_batch < 1:
@@ -226,9 +232,6 @@ class WeeklyOptimizationGrid:
         aggregate_times=False,
     ).transpose(c.CHANNEL, c.TIME)
     n_times = len(all_times)
-
-    if multiplier_step is None:
-      multiplier_step = 0.0001 * (1 - max_budget_percent_decrease)
 
     mults = cls._spend_multiplier_grid(
         lower=(1 - max_budget_percent_decrease)

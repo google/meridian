@@ -23,6 +23,8 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   `WeeklyOptimizationGrid.create` accepts `max_budget_percent_decrease=1`.
+    A non-positive `multiplier_step` now raises a `ValueError`.
 *   `WeeklyOptimizationGrid.create` now builds the spend multiplier grid from
     multiples of `multiplier_step`, rounding the lower bound down and the upper
     bound up to the step, and never below 0.
