@@ -157,64 +157,70 @@ def _get_underlying_distributions(
   ]
 
 
+def _create_mock_input_data() -> mock.Mock:
+  """Creates a mock InputData with two media channels."""
+  mock_input_data = mock.create_autospec(
+      input_data.InputData, instance=True, spec_set=True
+  )
+  mock_time_coords = mock.create_autospec(
+      time_coordinates.TimeCoordinates, instance=True, spec_set=True
+  )
+  mock_time_coords.all_dates = [
+      datetime.date(2026, 1, 3),
+      datetime.date(2026, 1, 10),
+      datetime.date(2026, 1, 17),
+  ]
+  type(mock_time_coords).interval_days = mock.PropertyMock(return_value=7)
+  type(mock_input_data).time_coordinates = mock.PropertyMock(
+      return_value=mock_time_coords
+  )
+  type(mock_input_data).kpi_type = mock.PropertyMock(
+      return_value=constants.REVENUE
+  )
+  mock_input_data.revenue_per_kpi = mock.create_autospec(
+      xr.DataArray, instance=True, spec_set=True
+  )
+  mock_input_data.revenue_per_kpi.mean.return_value = 2.0
+  mock_input_data.get_all_paid_channels.return_value = [
+      "Search",
+      "YouTube",
+  ]
+  mock_input_data.get_all_adstock_hill_channels.return_value = [
+      "Search",
+      "YouTube",
+  ]
+
+  mock_media_channel = mock.create_autospec(
+      xr.DataArray, instance=True, spec_set=True
+  )
+  mock_media_channel.values = ["Search", "YouTube"]
+  type(mock_input_data).media_channel = mock.PropertyMock(
+      return_value=mock_media_channel
+  )
+
+  mock_rf_channel = mock.create_autospec(
+      xr.DataArray, instance=True, spec_set=True
+  )
+  mock_rf_channel.values = []
+  type(mock_input_data).rf_channel = mock.PropertyMock(
+      return_value=mock_rf_channel
+  )
+
+  mock_media_spend = mock.create_autospec(
+      xr.DataArray, instance=True, spec_set=True
+  )
+  mock_media_spend.sel.return_value.sum.return_value = 4000.0
+  type(mock_input_data).media_spend = mock.PropertyMock(
+      return_value=mock_media_spend
+  )
+  return mock_input_data
+
+
 class CalibrationBuilderTest(parameterized.TestCase):
 
   def setUp(self) -> None:
     super().setUp()
-    self.mock_input_data = mock.create_autospec(
-        input_data.InputData, instance=True, spec_set=True
-    )
-    mock_time_coords = mock.create_autospec(
-        time_coordinates.TimeCoordinates, instance=True, spec_set=True
-    )
-    mock_time_coords.all_dates = [
-        datetime.date(2026, 1, 3),
-        datetime.date(2026, 1, 10),
-        datetime.date(2026, 1, 17),
-    ]
-    type(mock_time_coords).interval_days = mock.PropertyMock(return_value=7)
-    type(self.mock_input_data).time_coordinates = mock.PropertyMock(
-        return_value=mock_time_coords
-    )
-    type(self.mock_input_data).kpi_type = mock.PropertyMock(
-        return_value=constants.REVENUE
-    )
-    self.mock_input_data.revenue_per_kpi = mock.create_autospec(
-        xr.DataArray, instance=True, spec_set=True
-    )
-    self.mock_input_data.revenue_per_kpi.mean.return_value = 2.0
-    self.mock_input_data.get_all_paid_channels.return_value = [
-        "Search",
-        "YouTube",
-    ]
-    self.mock_input_data.get_all_adstock_hill_channels.return_value = [
-        "Search",
-        "YouTube",
-    ]
-
-    mock_media_channel = mock.create_autospec(
-        xr.DataArray, instance=True, spec_set=True
-    )
-    mock_media_channel.values = ["Search", "YouTube"]
-    type(self.mock_input_data).media_channel = mock.PropertyMock(
-        return_value=mock_media_channel
-    )
-
-    mock_rf_channel = mock.create_autospec(
-        xr.DataArray, instance=True, spec_set=True
-    )
-    mock_rf_channel.values = []
-    type(self.mock_input_data).rf_channel = mock.PropertyMock(
-        return_value=mock_rf_channel
-    )
-
-    mock_media_spend = mock.create_autospec(
-        xr.DataArray, instance=True, spec_set=True
-    )
-    mock_media_spend.sel.return_value.sum.return_value = 4000.0
-    type(self.mock_input_data).media_spend = mock.PropertyMock(
-        return_value=mock_media_spend
-    )
+    self.mock_input_data = _create_mock_input_data()
 
   def test_init_without_registry_creates_default_registry(self) -> None:
     builder = prior_builder.CalibrationBuilder(self.mock_input_data)
