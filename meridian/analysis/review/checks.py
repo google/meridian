@@ -28,6 +28,7 @@ from meridian.analysis.review import configs
 from meridian.analysis.review import constants as review_constants
 from meridian.analysis.review import results
 from meridian.common import errors
+from meridian.model import changepoints
 from meridian.model import context
 from meridian.model import prior_distribution
 import numpy as np
@@ -110,6 +111,96 @@ class BaseCheck(abc.ABC, Generic[ConfigType, ResultType]):
     return True
 
 
+def _channels_with_roi_prior(
+    model_context: context.ModelContext, is_rf: bool
+) -> np.ndarray | None:
+  """Returns which paid media or RF channels have an ROI prior.
+
+  Channels with changepoints use `changepoint_media_prior_type` or
+  `changepoint_rf_prior_type`, and the other channels use `media_prior_type` or
+  `rf_prior_type`. When the two differ, the draws of `roi_m` or `roi_rf` are NaN
+  for the channels without an ROI prior.
+
+  Args:
+    model_context: The model context.
+    is_rf: Whether to use the RF channels rather than the media channels.
+
+  Returns:
+    A boolean array with one value per channel of the type, or `None` if no
+    channel of the type has changepoints. Without changepoints, every channel
+    of the type uses `media_prior_type` or `rf_prior_type`.
+  """
+  # pylint: disable=protected-access
+  changepoint_info = (
+      model_context._rf_changepoint_info
+      if is_rf
+      else model_context._media_changepoint_info
+  )
+  # Without changepoints this is `None`. The `isinstance` check is needed
+  # because tests here and downstream often pass mock model contexts, whose
+  # attributes are never `None`.
+  if not isinstance(changepoint_info, changepoints.ChangepointInfo):
+    return None
+  return model_context._channels_using_prior_type(
+      is_rf, constants.TREATMENT_PRIOR_TYPE_ROI
+  )
+  # pylint: enable=protected-access
+
+
+def _uses_roi_prior(model_context: context.ModelContext, is_rf: bool) -> bool:
+  """Checks if the paid media or RF channels use an ROI prior.
+
+  Args:
+    model_context: The model context.
+    is_rf: Whether to use the RF channels rather than the media channels.
+
+  Returns:
+    Whether an ROI prior is the prior type of at least one channel of the type,
+    or of the type itself if it has no channels.
+  """
+  has_roi_prior = _channels_with_roi_prior(model_context, is_rf)
+  if has_roi_prior is not None:
+    return bool(has_roi_prior.any())
+  model_spec = model_context.model_spec
+  prior_type = (
+      model_spec.effective_rf_prior_type
+      if is_rf
+      else model_spec.effective_media_prior_type
+  )
+  return prior_type == constants.TREATMENT_PRIOR_TYPE_ROI
+
+
+def _select_channels(values: Any, selected: np.ndarray | None) -> Any:
+  """Selects channels along the last axis of `values`.
+
+  Args:
+    values: Values with one entry per channel of a type on the last axis, or a
+      scalar that applies to every channel.
+    selected: A boolean array with one value per channel of the type, or `None`
+      to select every channel.
+
+  Returns:
+    `values` if `selected` is `None` or `values` is a scalar. Otherwise, an
+    array with the entries of the selected channels.
+  """
+  if selected is None or np.ndim(values) == 0:
+    return values
+  return np.asarray(values)[..., selected]
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class _ROIPosteriorData:
+  """Posterior ROI draws and channel names for channels with an ROI prior.
+
+  Attributes:
+    draws: ROI posterior draws of shape `(n_chains, n_draws, n_channels)`.
+    channels: Names of the selected channels, media channels first.
+  """
+
+  draws: np.ndarray
+  channels: list[str]
+
+
 class BaseROICheck(BaseCheck[ConfigType, ResultType]):
   """Base class for quality checks that rely on ROI priors and posterior estimates."""
 
@@ -118,12 +209,10 @@ class BaseROICheck(BaseCheck[ConfigType, ResultType]):
     """Checks if the model uses ROI priors."""
     return (
         model_context.n_media_channels > 0
-        and model_context.model_spec.effective_media_prior_type
-        == constants.TREATMENT_PRIOR_TYPE_ROI
+        and _uses_roi_prior(model_context, is_rf=False)
     ) or (
         model_context.n_rf_channels > 0
-        and model_context.model_spec.effective_rf_prior_type
-        == constants.TREATMENT_PRIOR_TYPE_ROI
+        and _uses_roi_prior(model_context, is_rf=True)
     )
 
   @classmethod
@@ -139,43 +228,88 @@ class BaseROICheck(BaseCheck[ConfigType, ResultType]):
   def _roi_channel_types(self) -> list[tuple[str, str]]:
     """Returns the channel types whose ROI posterior is available.
 
-    ROI posteriors (`roi_m`, `roi_rf`) only exist for channel types that use
-    ROI priors. E.g. a model with ROI priors for media channels but mROI priors
-    for RF channels has `roi_m` but no `roi_rf` in its posterior.
+    ROI posteriors (`roi_m`, `roi_rf`) only exist for channel types where some
+    channel uses an ROI prior. E.g. a model with ROI priors for media channels
+    but mROI priors for RF channels has `roi_m` but no `roi_rf` in its
+    posterior. Use `_roi_prior_channels` to find the channels of the type that
+    use an ROI prior.
 
     Returns:
       A list of `(channel_coord, roi_var_name)` tuples, media channels first.
     """
-    model_spec = self._model_context.model_spec
     candidates = (
-        (
-            constants.MEDIA_CHANNEL,
-            constants.ROI_M,
-            model_spec.effective_media_prior_type,
-        ),
-        (
-            constants.RF_CHANNEL,
-            constants.ROI_RF,
-            model_spec.effective_rf_prior_type,
-        ),
+        (constants.MEDIA_CHANNEL, constants.ROI_M, False),
+        (constants.RF_CHANNEL, constants.ROI_RF, True),
     )
     posterior_coords = self._inference_data.posterior.coords  # pyrefly: ignore[missing-attribute]
     return [
         (channel_coord, roi_var)
-        for channel_coord, roi_var, prior_type in candidates
-        if prior_type == constants.TREATMENT_PRIOR_TYPE_ROI
+        for channel_coord, roi_var, is_rf in candidates
+        if _uses_roi_prior(self._model_context, is_rf)
         and channel_coord in posterior_coords
     ]
 
+  def _roi_prior_channels(self, channel_coord: str) -> np.ndarray | None:
+    """Returns which channels of a type have an ROI prior.
+
+    Args:
+      channel_coord: The channel coordinate of a type in `_roi_channel_types()`,
+        either `media_channel` or `rf_channel`.
+
+    Returns:
+      A boolean array with one value per channel of the type, or `None` if
+      every channel of the type has an ROI prior. With `None`, the checks read
+      the values of all channels as they are, so the results are the same as
+      for a model without changepoints.
+    """
+    has_roi_prior = _channels_with_roi_prior(
+        self._model_context, is_rf=channel_coord == constants.RF_CHANNEL
+    )
+    if has_roi_prior is None or has_roi_prior.all():
+      return None
+    return has_roi_prior
+
+  def _roi_posterior_and_channels(self) -> _ROIPosteriorData:
+    """Returns the ROI posterior draws of the channels that have an ROI prior.
+
+    Returns:
+      An `_ROIPosteriorData` instance containing the ROI posterior draws and
+      the names of their channels, media channels first.
+
+    Raises:
+      ValueError: If the posterior has no ROI draws.
+    """
+    posterior_rois = []
+    channels = []
+    posterior = self._inference_data.posterior  # pyrefly: ignore[missing-attribute]
+    for channel_coord, roi_var in self._roi_channel_types():
+      has_roi_prior = self._roi_prior_channels(channel_coord)
+      posterior_rois.append(
+          _select_channels(getattr(posterior, roi_var).values, has_roi_prior)
+      )
+      channels.extend(
+          _select_channels(
+              getattr(posterior, channel_coord).values, has_roi_prior
+          ).tolist()
+      )
+
+    if not posterior_rois:
+      raise ValueError("No posterior ROI data found in inference_data.")
+
+    return _ROIPosteriorData(
+        draws=np.concatenate(posterior_rois, axis=-1),
+        channels=channels,
+    )
+
   def _roi_channel_spend_share(self, spend_share: np.ndarray) -> np.ndarray:
-    """Selects the spend share of the channels in `_roi_channel_types()`.
+    """Selects the spend share of the channels that have an ROI prior.
 
     Args:
       spend_share: Spend share of all paid channels, media channels first.
 
     Returns:
       The spend share entries for channels whose ROI posterior is available,
-      in the same order as the channels returned by `_roi_channel_types()`.
+      in the order of the channel types returned by `_roi_channel_types()`.
     """
     posterior = self._inference_data.posterior  # pyrefly: ignore[missing-attribute]
     roi_channel_coords = {coord for coord, _ in self._roi_channel_types()}
@@ -186,7 +320,12 @@ class BaseROICheck(BaseCheck[ConfigType, ResultType]):
         continue
       n_channels = len(getattr(posterior, channel_coord).values)
       if channel_coord in roi_channel_coords:
-        parts.append(spend_share[offset : offset + n_channels])
+        parts.append(
+            _select_channels(
+                spend_share[offset : offset + n_channels],
+                self._roi_prior_channels(channel_coord),
+            )
+        )
       offset += n_channels
     return np.concatenate(parts) if parts else spend_share[:0]
 
@@ -711,22 +850,36 @@ class _ROIConsistencyChannelData:
   )
 
 
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class _ROIConsistencyChannelTypeData:
+  """Inputs for one channel type in the ROI Consistency Check.
+
+  Attributes:
+    prior_roi: The ROI prior distribution for the channel type.
+    posterior_roi: The ROI posterior draws for the channel type.
+    channel_names: The names of all channels of the type.
+    has_roi_prior: Boolean mask of channels with an ROI prior, or `None` if all
+      channels of the type have one.
+  """
+
+  prior_roi: backend.tfd.Distribution
+  posterior_roi: xr.DataArray | np.ndarray
+  channel_names: Sequence[str] | np.ndarray
+  has_roi_prior: np.ndarray | None = None
+
+
 def _get_roi_consistency_channel_data(
-    prior_rois: Sequence[backend.tfd.Distribution],
-    posterior_rois: Sequence[backend.tfd.Distribution],
-    channels_names: Sequence[Sequence[str]],
+    channel_type_inputs: Sequence[_ROIConsistencyChannelTypeData],
     prior_lower_quantile: float,
     prior_upper_quantile: float,
 ) -> _ROIConsistencyChannelData:
   """Returns the channel-level data for the ROI Consistency Check.
 
   Args:
-    prior_rois: The ROI priors for all channels, in the same order as
-      `channels_names`.
-    posterior_rois: The ROI posteriors for all channels, in the same order as
-      `channels_names`.
-    channels_names: The names of all channels, with media channels (`roi_m`)
-      followed by any reach and frequency (RF) channels (`roi_rf`).
+    channel_type_inputs: Per-channel-type priors, posteriors, channel names, and
+      ROI-prior channel masks, with media channels (`roi_m`) followed by any
+      reach and frequency (RF) channels (`roi_rf`). Channels without an ROI
+      prior are left out.
     prior_lower_quantile: The lower quantile of the ROI prior.
     prior_upper_quantile: The upper quantile of the ROI prior.
 
@@ -742,28 +895,35 @@ def _get_roi_consistency_channel_data(
   quantile_not_defined_parameters = []
   quantile_not_defined_channels = []
 
-  for prior_roi, posterior_roi, channels in zip(
-      prior_rois, posterior_rois, channels_names
-  ):
+  for item in channel_type_inputs:
+    n_channels = len(item.channel_names)
+    channels = _select_channels(item.channel_names, item.has_roi_prior)
     try:
-      prior_roi_lo = prior_roi.quantile(
+      prior_roi_lo = item.prior_roi.quantile(
           prior_lower_quantile,
       )
-      prior_roi_hi = prior_roi.quantile(
+      prior_roi_hi = item.prior_roi.quantile(
           prior_upper_quantile,
       )
-      posterior_mean = np.mean(posterior_roi, axis=(0, 1))
+      posterior_mean = np.mean(
+          _select_channels(item.posterior_roi, item.has_roi_prior), axis=(0, 1)
+      )
 
-      n_channels = len(channels)
-      prior_roi_lo = np.broadcast_to(prior_roi_lo, shape=(n_channels,))
-      prior_roi_hi = np.broadcast_to(prior_roi_hi, shape=(n_channels,))
+      prior_roi_lo = _select_channels(
+          np.broadcast_to(prior_roi_lo, shape=(n_channels,)),
+          item.has_roi_prior,
+      )
+      prior_roi_hi = _select_channels(
+          np.broadcast_to(prior_roi_hi, shape=(n_channels,)),
+          item.has_roi_prior,
+      )
 
       prior_roi_los_parts.append(prior_roi_lo)
       prior_roi_his_parts.append(prior_roi_hi)
       posterior_means_parts.append(posterior_mean)
       all_channels_parts.append(channels)
     except NotImplementedError:
-      quantile_not_defined_parameters.append(prior_roi)
+      quantile_not_defined_parameters.append(item.prior_roi)
       quantile_not_defined_channels.extend(channels)
 
   if prior_roi_los_parts:
@@ -916,19 +1076,15 @@ class ROIConsistencyCheck(
   def _has_custom_roi_priors(cls, model_context: context.ModelContext) -> bool:
     """Checks if the model uses custom ROI priors."""
     default_distribution = prior_distribution.PriorDistribution()
-    if (
-        model_context.n_media_channels > 0
-        and model_context.model_spec.effective_media_prior_type
-        == constants.TREATMENT_PRIOR_TYPE_ROI
+    if model_context.n_media_channels > 0 and _uses_roi_prior(
+        model_context, is_rf=False
     ):
       if not prior_distribution.distributions_are_equal(
           model_context.model_spec.prior.roi_m, default_distribution.roi_m
       ):
         return True
-    if (
-        model_context.n_rf_channels > 0
-        and model_context.model_spec.effective_rf_prior_type
-        == constants.TREATMENT_PRIOR_TYPE_ROI
+    if model_context.n_rf_channels > 0 and _uses_roi_prior(
+        model_context, is_rf=True
     ):
       if not prior_distribution.distributions_are_equal(
           model_context.model_spec.prior.roi_rf,
@@ -950,19 +1106,19 @@ class ROIConsistencyCheck(
     return cls._has_custom_roi_priors(model_context)
 
   def run(self) -> results.ROIConsistencyCheckResult:
-    prior_rois = []
-    posterior_rois = []
-    channel_names = []
     posterior = self._inference_data.posterior  # pyrefly: ignore[missing-attribute]
-    for channel_coord, roi_var in self._roi_channel_types():
-      prior_rois.append(getattr(self._model_context.model_spec.prior, roi_var))
-      posterior_rois.append(getattr(posterior, roi_var))
-      channel_names.append(getattr(posterior, channel_coord).values)
+    channel_type_inputs = [
+        _ROIConsistencyChannelTypeData(
+            prior_roi=getattr(self._model_context.model_spec.prior, roi_var),
+            posterior_roi=getattr(posterior, roi_var),
+            channel_names=getattr(posterior, channel_coord).values,
+            has_roi_prior=self._roi_prior_channels(channel_coord),
+        )
+        for channel_coord, roi_var in self._roi_channel_types()
+    ]
 
     channel_data = _get_roi_consistency_channel_data(
-        prior_rois=prior_rois,
-        posterior_rois=posterior_rois,
-        channels_names=channel_names,
+        channel_type_inputs=channel_type_inputs,
         prior_lower_quantile=self._config.prior_lower_quantile,
         prior_upper_quantile=self._config.prior_upper_quantile,
     )
@@ -1009,39 +1165,41 @@ def _bootstrap(
 
 def _calculate_new_statistics_from_samples(
     inference_data: az.InferenceData,
-    n_bootstraps: int,
+    config: configs.PriorPosteriorShiftConfig,
     var_name: str,
-    n_channels: int,
-    n_samples_per_bootstrap: int | None = None,
+    selected_channels: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
   """Calculate Mean, Median, Q1, and Q3 from posterior samples.
 
   Args:
     inference_data: The InferenceData object containing posterior draws.
-    n_bootstraps: Number of bootstrap samples to use for calculating posterior
-      statistics.
+    config: Configuration with `n_bootstraps` and `n_samples_per_bootstrap`.
     var_name: The variable name in posterior samples to analyze.
-    n_channels: Number of channels for the given variable.
-    n_samples_per_bootstrap: Number of posterior samples to draw with
-      replacement for each bootstrap iteration. If None, uses all available
-      posterior samples.
+    selected_channels: A boolean array with one value per channel that tells
+      which channels to analyze. If None, analyzes all channels.
 
   Returns:
     A dictionary mapping summary statistic names to arrays of shape
-    `(n_bootstraps, n_channels)`.
+    `(n_bootstraps, n_channels)`, or `(n_bootstraps, n_selected_channels)` if
+    `selected_channels` is set.
   """
   n_chains = len(inference_data.posterior.coords[constants.CHAIN])  # pyrefly: ignore[missing-attribute]
   n_draws = len(inference_data.posterior.coords[constants.DRAW])  # pyrefly: ignore[missing-attribute]
   n_posterior_samples = n_chains * n_draws
 
   posterior_samples = np.transpose(
-      np.reshape(
-          inference_data.posterior.variables[var_name].values,  # pyrefly: ignore[missing-attribute]
-          (n_posterior_samples, n_channels),
+      _select_channels(
+          np.reshape(
+              inference_data.posterior.variables[var_name].values,  # pyrefly: ignore[missing-attribute]
+              (n_posterior_samples, -1),
+          ),
+          selected_channels,
       )
   )
   x = _bootstrap(
-      posterior_samples, n_bootstraps, n_samples_per_bootstrap
+      posterior_samples,
+      config.n_bootstraps,
+      config.n_samples_per_bootstrap,
   )  # x is (bootstraps, channels, samples)
 
   mean = np.mean(x, axis=-1)
@@ -1097,7 +1255,7 @@ class PriorPosteriorShiftCheck(
     channel_results = []
     no_shift_channels = []
 
-    n_channels = len(self._inference_data.posterior[channel_type].values)  # pyrefly: ignore[missing-attribute]
+    has_roi_prior = self._roi_prior_channels(channel_type)
     if channel_type == constants.MEDIA_CHANNEL:
       var_name = constants.ROI_M
       prior_dist = self._model_context.model_spec.prior.roi_m
@@ -1124,21 +1282,23 @@ class PriorPosteriorShiftCheck(
 
     post_stats = _calculate_new_statistics_from_samples(
         self._inference_data,
-        self._config.n_bootstraps,
+        self._config,
         var_name,
-        n_channels,
-        self._config.n_samples_per_bootstrap,
+        selected_channels=has_roi_prior,
     )
 
+    channel_names = _select_channels(
+        self._inference_data.posterior[channel_type].values,  # pyrefly: ignore[missing-attribute]
+        has_roi_prior,
+    )
     alpha = self._config.alpha
-    any_shift = np.zeros(n_channels, dtype=bool)
+    any_shift = np.zeros(len(channel_names), dtype=bool)
     for key in prior_stats:
-      prior_stat = prior_stats[key]
+      prior_stat = _select_channels(prior_stats[key], has_roi_prior)
       post_stat = post_stats[key]
       current_shift = _get_shifted_mask(post_stat, prior_stat, alpha)
       any_shift = any_shift | current_shift
 
-    channel_names = self._inference_data.posterior[channel_type].values  # pyrefly: ignore[missing-attribute]
     for i, channel_name in enumerate(channel_names):
       shifted = any_shift[i]
       case = (
@@ -1227,19 +1387,10 @@ class ImplausibleROICheck(
     spend_share = _calculate_spend_share(self._model_context)
 
     # 2. Get posterior ROI and channels
-    posterior_rois = []
-    channels = []
-    posterior = self._inference_data.posterior  # pyrefly: ignore[missing-attribute]
-    for channel_coord, roi_var in self._roi_channel_types():
-      posterior_rois.append(getattr(posterior, roi_var).values)
-      channels.extend(getattr(posterior, channel_coord).values.tolist())
-
-    if not posterior_rois:
-      raise ValueError("No posterior ROI data found in inference_data.")
-
-    posterior_roi_concat = np.concatenate(posterior_rois, axis=-1)
+    roi_posterior = self._roi_posterior_and_channels()
+    channels = roi_posterior.channels
     spend_share = self._roi_channel_spend_share(spend_share)
-    roi_means = np.mean(posterior_roi_concat, axis=(0, 1))
+    roi_means = np.mean(roi_posterior.draws, axis=(0, 1))
 
     # 3. Evaluate checks
     channel_results = []
@@ -1329,23 +1480,13 @@ class HighVarianceCheck(
     spend_share = _calculate_spend_share(self._model_context)
 
     # 2. Get posterior ROI and channels
-    posterior_rois = []
-    channels = []
-
-    posterior = self._inference_data.posterior  # pyrefly: ignore[missing-attribute]
-    for channel_coord, roi_var in self._roi_channel_types():
-      posterior_rois.append(getattr(posterior, roi_var).values)
-      channels.extend(getattr(posterior, channel_coord).values.tolist())
-
-    if not posterior_rois:
-      raise ValueError("No posterior ROI data found in inference_data.")
-
-    posterior_roi_concat = np.concatenate(posterior_rois, axis=-1)
+    roi_posterior = self._roi_posterior_and_channels()
+    channels = roi_posterior.channels
     spend_share = self._roi_channel_spend_share(spend_share)
-    roi_medians = np.median(posterior_roi_concat, axis=(0, 1))
+    roi_medians = np.median(roi_posterior.draws, axis=(0, 1))
 
     # 3. Compute credible intervals using az.hdi
-    hdi = az.hdi(posterior_roi_concat, hdi_prob=self._config.hdi_prob)
+    hdi = az.hdi(roi_posterior.draws, hdi_prob=self._config.hdi_prob)
     hdi_lower, hdi_upper = hdi.T
 
     rel_width_post = np.divide(

@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import statistics
+from typing import Any
 from unittest import mock
 
 from absl.testing import absltest
@@ -28,10 +29,88 @@ from meridian.analysis.review import constants as review_constants
 from meridian.analysis.review import results
 from meridian.common import errors
 from meridian.data import input_data
+from meridian.data import test_utils as data_test_utils
 from meridian.model import context
+from meridian.model import prior_distribution
+from meridian.model import spec
 from meridian.model import transformers
 import numpy as np
 import xarray as xr
+
+_ModelSpecWithChangepoints = (
+    spec._ModelSpecWithChangepoints  # pylint: disable=protected-access
+)
+
+# Models where only some paid channels have an ROI prior, or where every channel
+# of a type has changepoints. The paid channels are numbered with the three
+# media channels first, then the two RF channels.
+_CHANGEPOINT_PRIOR_TYPES = (
+    (
+        "media_roi_and_changepoint_mroi",
+        (1,),
+        (
+            (
+                "changepoint_media_prior_type",
+                constants.TREATMENT_PRIOR_TYPE_MROI,
+            ),
+        ),
+        (0, 2, 3, 4),
+    ),
+    (
+        "media_coefficient_and_changepoint_roi",
+        (1,),
+        (("media_prior_type", constants.TREATMENT_PRIOR_TYPE_COEFFICIENT),),
+        (1, 3, 4),
+    ),
+    (
+        "rf_roi_and_changepoint_contribution",
+        (3,),
+        (
+            (
+                "changepoint_rf_prior_type",
+                constants.TREATMENT_PRIOR_TYPE_CONTRIBUTION,
+            ),
+        ),
+        (0, 1, 2, 4),
+    ),
+    (
+        "rf_mroi_and_changepoint_roi",
+        (3,),
+        (("rf_prior_type", constants.TREATMENT_PRIOR_TYPE_MROI),),
+        (0, 1, 2, 3),
+    ),
+    (
+        "all_media_channels_with_changepoints",
+        (0, 1, 2),
+        (("media_prior_type", constants.TREATMENT_PRIOR_TYPE_COEFFICIENT),),
+        (0, 1, 2, 3, 4),
+    ),
+    (
+        "only_media_changepoint_channel_with_roi_prior",
+        (1,),
+        (
+            ("media_prior_type", constants.TREATMENT_PRIOR_TYPE_COEFFICIENT),
+            ("rf_prior_type", constants.TREATMENT_PRIOR_TYPE_COEFFICIENT),
+        ),
+        (1,),
+    ),
+    (
+        "only_rf_changepoint_channel_with_roi_prior",
+        (3,),
+        (
+            ("media_prior_type", constants.TREATMENT_PRIOR_TYPE_COEFFICIENT),
+            ("rf_prior_type", constants.TREATMENT_PRIOR_TYPE_COEFFICIENT),
+        ),
+        (3,),
+    ),
+)
+
+_ROI_CHECKS = (
+    ("roi_consistency", checks.ROIConsistencyCheck),
+    ("prior_posterior_shift", checks.PriorPosteriorShiftCheck),
+    ("implausible_roi", checks.ImplausibleROICheck),
+    ("high_variance", checks.HighVarianceCheck),
+)
 
 
 class ConvergenceCheckTest(parameterized.TestCase):
@@ -2861,6 +2940,590 @@ class ChannelChecksThresholdTest(absltest.TestCase):
       )
       res = check.run()
       self.assertEqual(res.case, results.PriorPosteriorShiftAggregateCases.PASS)
+
+
+class ROIChecksWithChangepointsTest(parameterized.TestCase):
+  """Tests the ROI checks on models with time-varying media effects.
+
+  Channels with changepoints use `changepoint_media_prior_type` or
+  `changepoint_rf_prior_type`, and the other channels use `media_prior_type` or
+  `rf_prior_type`. The tests build real model contexts, so that the checks read
+  each channel's prior type the same way as in a model review.
+  """
+
+  _N_CHAINS = 2
+  _N_DRAWS = 100
+  # The location of each paid channel's log-normal ROI prior: the three media
+  # channels, then the two RF channels.
+  _PRIOR_LOCS = (0.0, 1.0, 2.0, 0.5, 1.5)
+  _PRIOR_SCALE = 0.5
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls._input_data = data_test_utils.sample_input_data_revenue(
+        n_geos=2,
+        n_times=12,
+        n_media_times=14,
+        n_controls=1,
+        n_media_channels=3,
+        n_rf_channels=2,
+    )
+    media_channel = cls._input_data.media_channel
+    rf_channel = cls._input_data.rf_channel
+    assert media_channel is not None and rf_channel is not None
+    cls._media = [str(name) for name in media_channel.values]
+    cls._rf = [str(name) for name in rf_channel.values]
+    cls._channels = cls._media + cls._rf
+    spend = np.sum(cls._input_data.get_total_spend(), axis=(0, 1))
+    cls._spend_share = spend / np.sum(spend)
+    # The draws of each channel are spread evenly over its own ROI prior, in a
+    # shuffled order, so each channel's posterior matches its prior and no
+    # other channel's prior.
+    n_draws = cls._N_CHAINS * cls._N_DRAWS
+    normal = statistics.NormalDist()
+    standard_normal = np.array(
+        [normal.inv_cdf((draw + 0.5) / n_draws) for draw in range(n_draws)]
+    )
+    standard_normal = np.random.default_rng(0).permutation(standard_normal)
+    cls._roi_draws = np.exp(
+        np.array(cls._PRIOR_LOCS)
+        + cls._PRIOR_SCALE * standard_normal[:, np.newaxis]
+    ).reshape((cls._N_CHAINS, cls._N_DRAWS, len(cls._channels)))
+
+  def setUp(self):
+    super().setUp()
+    self.analyzer = mock.create_autospec(
+        spec=analyzer_module.Analyzer, spec_set=True, instance=True
+    )
+
+  def _prior(
+      self, custom_roi_m: bool = True, custom_roi_rf: bool = True
+  ) -> prior_distribution.PriorDistribution:
+    """Returns a prior with a different custom ROI prior for each channel."""
+    n_media = len(self._media)
+    locs = np.array(self._PRIOR_LOCS, dtype=backend.np_float_dtype)
+    scale = backend.np_float_dtype(self._PRIOR_SCALE)
+    priors = {}
+    if custom_roi_m:
+      priors[constants.ROI_M] = backend.tfd.LogNormal(
+          locs[:n_media], scale, name=constants.ROI_M
+      )
+    if custom_roi_rf:
+      priors[constants.ROI_RF] = backend.tfd.LogNormal(
+          locs[n_media:], scale, name=constants.ROI_RF
+      )
+    return prior_distribution.PriorDistribution(**priors)
+
+  def _context(
+      self,
+      changepoint_channels: Sequence[int] = (),
+      prior_types: Mapping[str, str] | Sequence[tuple[str, str]] = (),
+      prior: prior_distribution.PriorDistribution | None = None,
+  ) -> context.ModelContext:
+    """Returns the context of a model with changepoints.
+
+    Args:
+      changepoint_channels: The numbers of the paid channels with a changepoint.
+      prior_types: Maps the name of a prior type argument of the model spec to
+        its value. Default: the model spec's defaults.
+      prior: The prior. Default: `_prior()`.
+    """
+    prior_types_dict = dict(prior_types)
+    roi = constants.TREATMENT_PRIOR_TYPE_ROI
+    dates = self._input_data.time_coordinates.all_dates
+    return context.ModelContext(
+        input_data=self._input_data,
+        model_spec=_ModelSpecWithChangepoints(
+            # Each channel gets its own date, since the model warns about
+            # changepoints that two channels share.
+            changepoints={
+                self._channels[channel]: [dates[4 + channel]]
+                for channel in changepoint_channels
+            },
+            prior=self._prior() if prior is None else prior,
+            knots=1,
+            media_prior_type=prior_types_dict.get("media_prior_type"),
+            rf_prior_type=prior_types_dict.get("rf_prior_type"),
+            changepoint_media_prior_type=prior_types_dict.get(
+                "changepoint_media_prior_type", roi
+            ),
+            changepoint_rf_prior_type=prior_types_dict.get(
+                "changepoint_rf_prior_type", roi
+            ),
+        ),
+    )
+
+  def _inference_data(self, roi_channels: Sequence[int]) -> az.InferenceData:
+    """Returns a posterior with the ROI draws that the samplers store.
+
+    `roi_m` and `roi_rf` have draws for all channels of their type. The draws
+    are NaN for the channels without an ROI prior. A channel type where no
+    channel has an ROI prior has no ROI parameter.
+
+    Args:
+      roi_channels: The numbers of the paid channels with an ROI prior.
+    """
+    draws = np.full_like(self._roi_draws, np.nan)
+    draws[..., list(roi_channels)] = self._roi_draws[..., list(roi_channels)]
+    n_media = len(self._media)
+    data_vars = {}
+    for name, channel_dim, values in (
+        (constants.ROI_M, constants.MEDIA_CHANNEL, draws[..., :n_media]),
+        (constants.ROI_RF, constants.RF_CHANNEL, draws[..., n_media:]),
+    ):
+      if not np.all(np.isnan(values)):
+        data_vars[name] = (
+            (constants.CHAIN, constants.DRAW, channel_dim),
+            values,
+        )
+    return az.InferenceData(
+        posterior=xr.Dataset(
+            data_vars,
+            coords={
+                constants.CHAIN: np.arange(self._N_CHAINS),
+                constants.DRAW: np.arange(self._N_DRAWS),
+                constants.MEDIA_CHANNEL: self._media,
+                constants.RF_CHANNEL: self._rf,
+            },
+        )
+    )
+
+  def _names(self, channels: Sequence[int]) -> list[str]:
+    return [self._channels[channel] for channel in channels]
+
+  @parameterized.named_parameters(*_CHANGEPOINT_PRIOR_TYPES)
+  def test_roi_consistency_check_runs_on_channels_with_roi_prior(
+      self,
+      changepoint_channels: Sequence[int],
+      prior_types: Sequence[tuple[str, str]],
+      roi_channels: Sequence[int],
+  ):
+    config = configs.ROIConsistencyConfig()
+    result = checks.ROIConsistencyCheck(
+        model_context=self._context(changepoint_channels, prior_types),
+        inference_data=self._inference_data(roi_channels),
+        analyzer=self.analyzer,
+        config=config,
+    ).run()
+
+    channel_results = result.channel_results
+    self.assertEqual(
+        [r.channel_name for r in channel_results], self._names(roi_channels)
+    )
+    # Each channel is compared with its own prior.
+    locs = np.array(self._PRIOR_LOCS)[list(roi_channels)]
+    normal = statistics.NormalDist()
+    np.testing.assert_allclose(
+        [r.prior_roi_lo for r in channel_results],
+        np.exp(
+            locs
+            + self._PRIOR_SCALE * normal.inv_cdf(config.prior_lower_quantile)
+        ),
+        rtol=1e-4,
+    )
+    np.testing.assert_allclose(
+        [r.prior_roi_hi for r in channel_results],
+        np.exp(
+            locs
+            + self._PRIOR_SCALE * normal.inv_cdf(config.prior_upper_quantile)
+        ),
+        rtol=1e-4,
+    )
+    np.testing.assert_allclose(
+        [r.posterior_roi_mean for r in channel_results],
+        np.mean(self._roi_draws, axis=(0, 1))[list(roi_channels)],
+    )
+    self.assertEqual(
+        [r.case for r in channel_results],
+        [results.ROIConsistencyChannelCases.ROI_PASS] * len(roi_channels),
+    )
+    self.assertEqual(result.case, results.ROIConsistencyAggregateCases.PASS)
+    self.assertNotIn("nan", result.recommendation.lower())
+
+  def test_roi_consistency_check_quantile_not_defined_skips_other_channels(
+      self,
+  ):
+    # The second media channel has changepoints and an mROI prior.
+    model_context = self._context(
+        (1,),
+        dict(changepoint_media_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI),
+    )
+    roi_channels = (0, 2, 3, 4)
+    with mock.patch.object(
+        backend.tfd.LogNormal,
+        "quantile",
+        autospec=True,
+        side_effect=NotImplementedError,
+    ):
+      result = checks.ROIConsistencyCheck(
+          model_context=model_context,
+          inference_data=self._inference_data(roi_channels),
+          analyzer=self.analyzer,
+          config=configs.ROIConsistencyConfig(),
+      ).run()
+
+    self.assertEqual(
+        [r.channel_name for r in result.channel_results],
+        self._names(roi_channels),
+    )
+    self.assertEqual(
+        [r.case for r in result.channel_results],
+        [results.ROIConsistencyChannelCases.QUANTILE_NOT_DEFINED] * 4,
+    )
+    self.assertEqual(result.case, results.ROIConsistencyAggregateCases.REVIEW)
+    self.assertNotIn("nan", result.recommendation.lower())
+
+  def test_prior_posterior_shift_check_with_one_roi_prior_for_all_channels(
+      self,
+  ):
+    # Each ROI prior has one value that applies to every channel of its type,
+    # and matches the draws of the first channel of the type. The second media
+    # channel has changepoints and an mROI prior.
+    scale = backend.np_float_dtype(self._PRIOR_SCALE)
+    prior = prior_distribution.PriorDistribution(
+        roi_m=backend.tfd.LogNormal(
+            backend.np_float_dtype(self._PRIOR_LOCS[0]),
+            scale,
+            name=constants.ROI_M,
+        ),
+        roi_rf=backend.tfd.LogNormal(
+            backend.np_float_dtype(self._PRIOR_LOCS[3]),
+            scale,
+            name=constants.ROI_RF,
+        ),
+    )
+    model_context = self._context(
+        (1,),
+        dict(changepoint_media_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI),
+        prior=prior,
+    )
+    roi_channels = (0, 2, 3, 4)
+    result = checks.PriorPosteriorShiftCheck(
+        model_context=model_context,
+        inference_data=self._inference_data(roi_channels),
+        analyzer=self.analyzer,
+        config=configs.PriorPosteriorShiftConfig(n_bootstraps=200, seed=0),
+    ).run()
+
+    self.assertEqual(
+        [r.channel_name for r in result.channel_results],
+        self._names(roi_channels),
+    )
+    self.assertEqual(result.no_shift_channels, self._names((0, 3)))
+
+  @parameterized.named_parameters(*_CHANGEPOINT_PRIOR_TYPES)
+  def test_prior_posterior_shift_check_runs_on_channels_with_roi_prior(
+      self,
+      changepoint_channels: Sequence[int],
+      prior_types: Sequence[tuple[str, str]],
+      roi_channels: Sequence[int],
+  ):
+    result = checks.PriorPosteriorShiftCheck(
+        model_context=self._context(changepoint_channels, prior_types),
+        inference_data=self._inference_data(roi_channels),
+        analyzer=self.analyzer,
+        config=configs.PriorPosteriorShiftConfig(n_bootstraps=200, seed=0),
+    ).run()
+
+    names = self._names(roi_channels)
+    self.assertEqual([r.channel_name for r in result.channel_results], names)
+    # Each channel is compared with its own prior, which its draws follow, so
+    # no channel has shifted.
+    self.assertEqual(result.no_shift_channels, names)
+    self.assertEqual(
+        result.case, results.PriorPosteriorShiftAggregateCases.REVIEW
+    )
+    self.assertEqual(
+        result.details,
+        {"channels_str": ", ".join(f"`{name}`" for name in names)},
+    )
+    self.assertNotIn("nan", result.recommendation.lower())
+
+  @parameterized.named_parameters(*_CHANGEPOINT_PRIOR_TYPES)
+  def test_implausible_roi_check_runs_on_channels_with_roi_prior(
+      self,
+      changepoint_channels: Sequence[int],
+      prior_types: Sequence[tuple[str, str]],
+      roi_channels: Sequence[int],
+  ):
+    # With this upper bound, every checked channel has a high ROI.
+    result = checks.ImplausibleROICheck(
+        model_context=self._context(changepoint_channels, prior_types),
+        inference_data=self._inference_data(roi_channels),
+        analyzer=self.analyzer,
+        config=configs.ImplausibleROIConfig(roi_upper_bound=0.01),
+    ).run()
+
+    names = self._names(roi_channels)
+    channel_results = result.channel_results
+    self.assertEqual([r.channel_name for r in channel_results], names)
+    roi_means = np.mean(self._roi_draws, axis=(0, 1))[list(roi_channels)]
+    spend_share = self._spend_share[list(roi_channels)]
+    np.testing.assert_allclose(
+        [r.roi_mean for r in channel_results], roi_means
+    )
+    np.testing.assert_allclose(
+        [r.spend_share for r in channel_results], spend_share
+    )
+    np.testing.assert_allclose(
+        [r.spend_weighted_roi for r in channel_results],
+        roi_means * spend_share,
+    )
+    self.assertEqual(result.high_roi_channels, names)
+    self.assertEmpty(result.low_roi_channels)
+    self.assertEqual(
+        result.details,
+        {
+            "implausible_roi_msg": (
+                "We've detected implausibly high ROI estimates (for channel(s)"
+                f" {', '.join(f'`{name}`' for name in names)})."
+            )
+        },
+    )
+    self.assertNotIn("nan", result.recommendation.lower())
+
+  @parameterized.named_parameters(*_CHANGEPOINT_PRIOR_TYPES)
+  def test_high_variance_check_runs_on_channels_with_roi_prior(
+      self,
+      changepoint_channels: Sequence[int],
+      prior_types: Sequence[tuple[str, str]],
+      roi_channels: Sequence[int],
+  ):
+    # With this threshold, every checked channel has a high variance.
+    config = configs.HighVarianceConfig(high_variance_threshold=0.0)
+    result = checks.HighVarianceCheck(
+        model_context=self._context(changepoint_channels, prior_types),
+        inference_data=self._inference_data(roi_channels),
+        analyzer=self.analyzer,
+        config=config,
+    ).run()
+
+    names = self._names(roi_channels)
+    channel_results = result.channel_results
+    self.assertEqual([r.channel_name for r in channel_results], names)
+    roi_draws = self._roi_draws[..., list(roi_channels)]
+    hdi_lower, hdi_upper = az.hdi(roi_draws, hdi_prob=config.hdi_prob).T
+    np.testing.assert_allclose(
+        [r.relative_width_ratio for r in channel_results],
+        (hdi_upper - hdi_lower)
+        / np.median(roi_draws, axis=(0, 1))
+        / config.prior_relative_hdi_width,
+    )
+    np.testing.assert_allclose(
+        [r.spend_share for r in channel_results],
+        self._spend_share[list(roi_channels)],
+    )
+    self.assertEqual(result.high_variance_channels, names)
+    self.assertEqual(
+        result.details,
+        {
+            "high_variance_channels_str": ", ".join(
+                f"`{name}`" for name in names
+            )
+        },
+    )
+    self.assertNotIn("nan", result.recommendation.lower())
+
+  @parameterized.named_parameters(
+      ("roi_consistency_media", checks.ROIConsistencyCheck, 1),
+      ("roi_consistency_rf", checks.ROIConsistencyCheck, 3),
+      ("prior_posterior_shift_media", checks.PriorPosteriorShiftCheck, 1),
+      ("prior_posterior_shift_rf", checks.PriorPosteriorShiftCheck, 3),
+      ("implausible_roi_media", checks.ImplausibleROICheck, 1),
+      ("implausible_roi_rf", checks.ImplausibleROICheck, 3),
+      ("high_variance_media", checks.HighVarianceCheck, 1),
+      ("high_variance_rf", checks.HighVarianceCheck, 3),
+  )
+  def test_is_relevant_if_only_changepoint_channel_has_roi_prior(
+      self, check_class: type[checks.BaseROICheck], changepoint_channel: int
+  ):
+    model_context = self._context(
+        (changepoint_channel,),
+        dict(
+            media_prior_type=constants.TREATMENT_PRIOR_TYPE_COEFFICIENT,
+            rf_prior_type=constants.TREATMENT_PRIOR_TYPE_COEFFICIENT,
+        ),
+    )
+    self.assertTrue(check_class.is_relevant(model_context))
+
+  @parameterized.named_parameters(*_ROI_CHECKS)
+  def test_is_not_relevant_if_no_channel_has_roi_prior(
+      self, check_class: type[checks.BaseROICheck]
+  ):
+    # Every channel has changepoints, so no channel uses `media_prior_type` or
+    # `rf_prior_type`, which are "roi" by default.
+    model_context = self._context(
+        (0, 1, 2, 3, 4),
+        dict(
+            changepoint_media_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI,
+            changepoint_rf_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI,
+        ),
+    )
+    self.assertFalse(check_class.is_relevant(model_context))
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="media",
+          changepoint_channels=(0, 1, 2),
+          prior_types=dict(
+              changepoint_media_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI
+          ),
+          custom_roi_m=True,
+      ),
+      dict(
+          testcase_name="rf",
+          changepoint_channels=(3, 4),
+          prior_types=dict(
+              changepoint_rf_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI
+          ),
+          custom_roi_m=False,
+      ),
+  )
+  def test_roi_consistency_check_is_not_relevant_if_custom_prior_is_unused(
+      self,
+      changepoint_channels: Sequence[int],
+      prior_types: Mapping[str, str],
+      custom_roi_m: bool,
+  ):
+    # The channels of the other type have the default ROI prior.
+    model_context = self._context(
+        changepoint_channels,
+        prior_types,
+        prior=self._prior(
+            custom_roi_m=custom_roi_m, custom_roi_rf=not custom_roi_m
+        ),
+    )
+    self.assertFalse(checks.ROIConsistencyCheck.is_relevant(model_context))
+
+  @parameterized.named_parameters(
+      (
+          "roi_consistency",
+          checks.ROIConsistencyCheck,
+          configs.ROIConsistencyConfig(),
+      ),
+      (
+          "prior_posterior_shift",
+          checks.PriorPosteriorShiftCheck,
+          configs.PriorPosteriorShiftConfig(n_bootstraps=200, seed=0),
+      ),
+      (
+          "implausible_roi",
+          checks.ImplausibleROICheck,
+          configs.ImplausibleROIConfig(),
+      ),
+      ("high_variance", checks.HighVarianceCheck, configs.HighVarianceConfig()),
+  )
+  def test_default_prior_types_match_model_without_changepoints(
+      self, check_class: type[checks.BaseROICheck], config: configs.BaseConfig
+  ):
+    inference_data = self._inference_data(range(len(self._channels)))
+
+    def run(model_context: context.ModelContext) -> Any:
+      self.assertTrue(check_class.is_relevant(model_context))
+      return check_class(
+          model_context=model_context,
+          inference_data=inference_data,
+          analyzer=self.analyzer,
+          config=config,
+      ).run()
+
+    # A `ModelSpec` has no changepoint attributes.
+    expected = run(
+        context.ModelContext(
+            input_data=self._input_data,
+            model_spec=spec.ModelSpec(prior=self._prior(), knots=1),
+        )
+    )
+    self.assertLen(expected.channel_results, len(self._channels))
+    for name, model_context in (
+        ("no_changepoints", self._context()),
+        ("changepoints", self._context((1, 3))),
+    ):
+      with self.subTest(name):
+        self.assertEqual(run(model_context), expected)
+
+  @parameterized.named_parameters(
+      (
+          "roi_consistency",
+          checks.ROIConsistencyCheck,
+          configs.ROIConsistencyConfig(),
+      ),
+      (
+          "prior_posterior_shift",
+          checks.PriorPosteriorShiftCheck,
+          configs.PriorPosteriorShiftConfig(n_bootstraps=50, seed=0),
+      ),
+      (
+          "implausible_roi",
+          checks.ImplausibleROICheck,
+          configs.ImplausibleROIConfig(roi_upper_bound=0.01),
+      ),
+      (
+          "high_variance",
+          checks.HighVarianceCheck,
+          configs.HighVarianceConfig(high_variance_threshold=0.0),
+      ),
+  )
+  def test_national_model_without_rf_channels(
+      self, check_class: type[checks.BaseROICheck], config: configs.BaseConfig
+  ):
+    national_data = data_test_utils.sample_input_data_revenue(
+        n_geos=1,
+        n_times=12,
+        n_media_times=14,
+        n_controls=1,
+        n_media_channels=2,
+        n_rf_channels=0,
+    )
+    media_channel = national_data.media_channel
+    assert media_channel is not None
+    media_names = [str(name) for name in media_channel.values]
+    dates = national_data.time_coordinates.all_dates
+    prior = prior_distribution.PriorDistribution(
+        roi_m=backend.tfd.LogNormal(
+            np.array([0.0, 1.0], dtype=backend.np_float_dtype),
+            backend.np_float_dtype(self._PRIOR_SCALE),
+            name=constants.ROI_M,
+        )
+    )
+    model_context = context.ModelContext(
+        input_data=national_data,
+        model_spec=_ModelSpecWithChangepoints(
+            changepoints={media_names[0]: [dates[5]]},
+            prior=prior,
+            knots=1,
+            changepoint_media_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI,
+        ),
+    )
+    draws = self._roi_draws[..., :2].copy()
+    draws[..., 0] = np.nan
+    inference_data = az.InferenceData(
+        posterior=xr.Dataset(
+            {
+                constants.ROI_M: (
+                    (constants.CHAIN, constants.DRAW, constants.MEDIA_CHANNEL),
+                    draws,
+                )
+            },
+            coords={
+                constants.CHAIN: np.arange(self._N_CHAINS),
+                constants.DRAW: np.arange(self._N_DRAWS),
+                constants.MEDIA_CHANNEL: media_names,
+            },
+        )
+    )
+    self.assertTrue(check_class.is_relevant(model_context))
+    result = check_class(
+        model_context=model_context,
+        inference_data=inference_data,
+        analyzer=self.analyzer,
+        config=config,
+    ).run()
+    self.assertEqual(
+        [r.channel_name for r in result.channel_results], [media_names[1]]
+    )
+    self.assertNotIn("nan", result.recommendation.lower())
 
 
 if __name__ == "__main__":
