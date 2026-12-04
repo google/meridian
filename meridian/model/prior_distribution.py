@@ -100,8 +100,13 @@ class PriorDistribution:
   | `contribution_om`     | `n_organic_media_channels` |
   | `contribution_orf`    | `n_organic_rf_channels`     |
   | `contribution_n`      | `n_non_media_channels`     |
+  | `zeta_m`              | (ζ)                        |
+  | `zeta_rf`             | (ζ)                        |
 
   (σ) `n_geos` if `unique_sigma_for_each_geo`, otherwise this is `1`
+
+  (ζ) The number of media channels (for `zeta_m`) or RF channels (for
+  `zeta_rf`) in `ModelSpec.changepoints`
 
   Attributes:
     knot_values: Prior distribution on knots for time effects. Default
@@ -279,6 +284,16 @@ class PriorDistribution:
       case `gamma_n` is calculated as a deterministic function of
       `contribution_n` and the total outcome. Default distribution is
       `TruncatedNormal(0.0, 0.1, -1.0, 1.0)`.
+    zeta_m: Prior distribution on the scale of the time variation of the effect
+      of each media channel in `ModelSpec.changepoints`. A larger scale lets
+      the channel's effect differ more between the intervals that its
+      changepoints define. This parameter is only used for the media channels
+      with changepoints. Default distribution is `HalfNormal(0.5)`.
+    zeta_rf: Prior distribution on the scale of the time variation of the effect
+      of each RF channel in `ModelSpec.changepoints`. A larger scale lets the
+      channel's effect differ more between the intervals that its changepoints
+      define. This parameter is only used for the RF channels with changepoints.
+      Default distribution is `HalfNormal(0.5)`.
   """
 
   knot_values: backend.tfd.Distribution = dataclasses.field(
@@ -517,6 +532,16 @@ class PriorDistribution:
           name=constants.CONTRIBUTION_N,
       ),
   )
+  zeta_m: backend.tfd.Distribution = dataclasses.field(
+      default_factory=lambda: backend.tfd.HalfNormal(
+          backend.np_float_dtype(0.5), name=constants.ZETA_M
+      ),
+  )
+  zeta_rf: backend.tfd.Distribution = dataclasses.field(
+      default_factory=lambda: backend.tfd.HalfNormal(
+          backend.np_float_dtype(0.5), name=constants.ZETA_RF
+      ),
+  )
 
   def __post_init__(self):
     expected_dtype = backend.standardize_dtype(backend.float_dtype)
@@ -567,6 +592,17 @@ class PriorDistribution:
     new_state = {}
     for attribute, value in state.items():
       new_state[attribute] = _unpack_distribution_params(value)
+    # A prior pickled before a parameter was added, such as `zeta_m`, gets the
+    # default of that parameter.
+    missing = [
+        field.name
+        for field in dataclasses.fields(self)
+        if field.name not in new_state
+    ]
+    if missing:
+      default_prior = PriorDistribution()
+      for name in missing:
+        new_state[name] = getattr(default_prior, name)
 
     self.__dict__.update(new_state)
 
@@ -615,6 +651,9 @@ class PriorDistribution:
       set_total_media_contribution_prior: bool,
       kpi: float,
       total_spend: np.ndarray,
+      *,
+      n_changepoint_media_channels: int | None = None,
+      n_changepoint_rf_channels: int | None = None,
   ) -> PriorDistribution:
     """Returns a new `PriorDistribution` with broadcast distribution attributes.
 
@@ -640,6 +679,12 @@ class PriorDistribution:
         `set_total_media_contribution_prior=True`.
       total_spend: Spend per media channel summed across geos and time. Required
         if `set_total_media_contribution_prior=True`.
+      n_changepoint_media_channels: Number of media channels with changepoints,
+        which `zeta_m` is broadcast to. If `None`, `zeta_m` is not broadcast,
+        as for a model without changepoints.
+      n_changepoint_rf_channels: Number of RF channels with changepoints, which
+        `zeta_rf` is broadcast to. If `None`, `zeta_rf` is not broadcast, as
+        for a model without changepoints.
 
     Returns:
       A new `PriorDistribution` broadcast from this prior distribution,
@@ -952,6 +997,24 @@ class PriorDistribution:
         self.contribution_n, n_non_media_channels, name=constants.CONTRIBUTION_N
     )
 
+    # The priors of time-varying media effects are only broadcast for a model
+    # with changepoints.
+    zeta = {constants.ZETA_M: self.zeta_m, constants.ZETA_RF: self.zeta_rf}
+    for name, n_channels, channel_type in (
+        (constants.ZETA_M, n_changepoint_media_channels, 'media'),
+        (constants.ZETA_RF, n_changepoint_rf_channels, 'RF'),
+    ):
+      if n_channels is None:
+        continue
+      param = zeta[name]
+      if param.batch_shape.as_list() and n_channels != param.batch_shape[0]:
+        raise ValueError(
+            f'Custom priors length ({param.batch_shape[0]}) of `{name}` must'
+            f' match the number of {channel_type} channels with changepoints'
+            f' ({n_channels}).'
+        )
+      zeta[name] = backend.tfd.BatchBroadcast(param, n_channels, name=name)
+
     return PriorDistribution(
         knot_values=knot_values,
         tau_g_excl_baseline=tau_g_excl_baseline,
@@ -989,143 +1052,8 @@ class PriorDistribution:
         contribution_om=contribution_om,
         contribution_orf=contribution_orf,
         contribution_n=contribution_n,
-    )
-
-
-def _default_zeta(name: str) -> backend.tfd.Distribution:
-  return backend.tfd.HalfNormal(backend.np_float_dtype(0.5), name=name)
-
-
-# TODO: Move `zeta_m` and `zeta_rf` to `PriorDistribution` when
-# time-varying media effects are released.
-@dataclasses.dataclass(kw_only=True)
-class _PriorDistributionWithChangepoints(PriorDistribution):
-  """A `PriorDistribution` with time-varying media effects priors.
-
-  Internal only. `ModelContext` uses it for models with changepoints.
-
-  The parameter batch shapes are as follows:
-
-  | Parameter | Batch shape                                 |
-  |-----------|---------------------------------------------|
-  | `zeta_m`  | Number of media channels with changepoints. |
-  | `zeta_rf` | Number of RF channels with changepoints.    |
-
-  Attributes:
-    zeta_m: Prior distribution on the scale of the time variation of the effect
-      of each media channel with changepoints. Default: `HalfNormal(0.5)`.
-    zeta_rf: Prior distribution on the scale of the time variation of the effect
-      of each RF channel with changepoints. Default: `HalfNormal(0.5)`.
-  """
-
-  zeta_m: backend.tfd.Distribution = dataclasses.field(
-      default_factory=lambda: _default_zeta(constants.ZETA_M),
-  )
-  zeta_rf: backend.tfd.Distribution = dataclasses.field(
-      default_factory=lambda: _default_zeta(constants.ZETA_RF),
-  )
-
-  def __post_init__(self):
-    super().__post_init__()
-    for param in (constants.ZETA_M, constants.ZETA_RF):
-      _validate_support(
-          param, getattr(self, param), (0, np.inf), (False, False)
-      )
-
-  @classmethod
-  def from_prior(
-      cls, prior: PriorDistribution
-  ) -> _PriorDistributionWithChangepoints:
-    """Returns `prior` with the default time-varying priors if it has none."""
-    if isinstance(prior, cls):
-      return prior
-    return cls(**{
-        field.name: getattr(prior, field.name)
-        for field in dataclasses.fields(PriorDistribution)
-    })
-
-  def broadcast(
-      self,
-      n_geos: int,
-      n_media_channels: int,
-      n_rf_channels: int,
-      n_organic_media_channels: int,
-      n_organic_rf_channels: int,
-      n_controls: int,
-      n_non_media_channels: int,
-      unique_sigma_for_each_geo: bool,
-      n_knots: int,
-      is_national: bool,
-      set_total_media_contribution_prior: bool,
-      kpi: float,
-      total_spend: np.ndarray,
-      *,
-      n_changepoint_media_channels: int = 0,
-      n_changepoint_rf_channels: int = 0,
-  ) -> _PriorDistributionWithChangepoints:
-    """Returns a new prior with broadcast distribution attributes.
-
-    Args:
-      n_geos: Number of geos.
-      n_media_channels: Number of media channels used.
-      n_rf_channels: Number of reach and frequency channels used.
-      n_organic_media_channels: Number of organic media channels used.
-      n_organic_rf_channels: Number of organic reach and frequency channels
-        used.
-      n_controls: Number of controls used.
-      n_non_media_channels: Number of non-media channels used.
-      unique_sigma_for_each_geo: Whether each geo has its own sigma.
-      n_knots: Number of knots used.
-      is_national: Whether the model is national.
-      set_total_media_contribution_prior: Whether to set the ROI priors from a
-        total media contribution prior.
-      kpi: Sum of the entire KPI across geos and time.
-      total_spend: Spend per media channel summed across geos and time.
-      n_changepoint_media_channels: Number of media channels with changepoints.
-      n_changepoint_rf_channels: Number of RF channels with changepoints.
-
-    Returns:
-      A new `_PriorDistributionWithChangepoints` broadcast from this one.
-
-    Raises:
-      ValueError: If custom priors are not set for all channels.
-    """
-    for name, param, n_channels, channel_type in (
-        (constants.ZETA_M, self.zeta_m, n_changepoint_media_channels, 'media'),
-        (constants.ZETA_RF, self.zeta_rf, n_changepoint_rf_channels, 'RF'),
-    ):
-      if param.batch_shape.as_list() and n_channels != param.batch_shape[0]:
-        raise ValueError(
-            f'Custom priors length ({param.batch_shape[0]}) of `{name}` must'
-            f' match the number of {channel_type} channels with changepoints'
-            f' ({n_channels}).'
-        )
-    broadcast_prior = super().broadcast(
-        n_geos=n_geos,
-        n_media_channels=n_media_channels,
-        n_rf_channels=n_rf_channels,
-        n_organic_media_channels=n_organic_media_channels,
-        n_organic_rf_channels=n_organic_rf_channels,
-        n_controls=n_controls,
-        n_non_media_channels=n_non_media_channels,
-        unique_sigma_for_each_geo=unique_sigma_for_each_geo,
-        n_knots=n_knots,
-        is_national=is_national,
-        set_total_media_contribution_prior=set_total_media_contribution_prior,
-        kpi=kpi,
-        total_spend=total_spend,
-    )
-    return _PriorDistributionWithChangepoints(
-        **{
-            field.name: getattr(broadcast_prior, field.name)
-            for field in dataclasses.fields(PriorDistribution)
-        },
-        zeta_m=backend.tfd.BatchBroadcast(
-            self.zeta_m, n_changepoint_media_channels, name=constants.ZETA_M
-        ),
-        zeta_rf=backend.tfd.BatchBroadcast(
-            self.zeta_rf, n_changepoint_rf_channels, name=constants.ZETA_RF
-        ),
+        zeta_m=zeta[constants.ZETA_M],
+        zeta_rf=zeta[constants.ZETA_RF],
     )
 
 
@@ -1380,7 +1308,11 @@ def distributions_are_equal(
     a: backend.tfd.Distribution, b: backend.tfd.Distribution
 ) -> bool:
   """Determine if two distributions are equal."""
-  if type(a) != type(b):  # pylint: disable=unidiomatic-typecheck
+  if (
+      type(a) != type(b)  # pylint: disable=unidiomatic-typecheck
+      or a.batch_shape != b.batch_shape
+      or a.event_shape != b.event_shape
+  ):
     return False
 
   a_params = a.parameters.copy()
@@ -1731,6 +1663,8 @@ _parameter_space_bounds = {
     'slope_om': (0, np.inf),
     'slope_orf': (0, np.inf),
     'sigma': (0, np.inf),
+    'zeta_m': (0, np.inf),
+    'zeta_rf': (0, np.inf),
 }
 
 # Dictionary of parameters that do not allow a deterministic prior at one or

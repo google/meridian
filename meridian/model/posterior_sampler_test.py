@@ -3277,12 +3277,6 @@ class ReconstructionBatchingTest(
     self.assertEqual(arrays["a"][1, 4, 1], 2.0)
 
 
-_ModelSpecWithChangepoints = spec._ModelSpecWithChangepoints  # pylint: disable=protected-access
-_PriorDistributionWithChangepoints = (
-    prior_distribution._PriorDistributionWithChangepoints  # pylint: disable=protected-access
-)
-
-
 class TimeVaryingPosteriorTest(
     test_utils.MeridianTestCase,
     parameterized.TestCase,
@@ -3317,7 +3311,7 @@ class TimeVaryingPosteriorTest(
   def _meridian(self, **spec_kwargs) -> model.Meridian:
     return model.Meridian(
         input_data=self.short_input_data_with_media_and_rf,
-        model_spec=_ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={
                 self._media[1]: [self._dates[20]],
                 self._rf[0]: [self._dates[10], self._dates[30]],
@@ -3371,7 +3365,7 @@ class TimeVaryingPosteriorTest(
     }
     meridian = model.Meridian(
         input_data=data,
-        model_spec=_ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints=changepoints_spec,
             media_prior_type=prior_type,
             rf_prior_type=prior_type,
@@ -3514,7 +3508,7 @@ class TimeVaryingPosteriorTest(
         changepoints.
       allows_negative_aggregate_baseline: As in `ModelSpec`.
       media_effects_dist: As in `ModelSpec`.
-      changepoint_media_effects_dist: As in `_ModelSpecWithChangepoints`.
+      changepoint_media_effects_dist: As in `spec.ModelSpec`.
       is_rf: Whether to use RF channels rather than media channels.
     """
     if is_rf:
@@ -3526,7 +3520,7 @@ class TimeVaryingPosteriorTest(
     assert channels is not None
     meridian = model.Meridian(
         input_data=input_data,
-        model_spec=_ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={
                 str(channels.values[1]): [
                     input_data.time_coordinates.all_dates[20]
@@ -3542,7 +3536,7 @@ class TimeVaryingPosteriorTest(
             media_effects_dist=media_effects_dist,
             changepoint_media_effects_dist=changepoint_media_effects_dist,
             # With no noise, `y` is the linear predictor.
-            prior=_PriorDistributionWithChangepoints(
+            prior=prior_distribution.PriorDistribution(
                 sigma=backend.tfd.Deterministic(backend.np_float_dtype(0.0)),
             ),
         ),

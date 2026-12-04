@@ -1117,9 +1117,6 @@ class PriorDistributionSamplerTest(
     self.assertLess(np.min(aggregate_baseline), 0.2 * median)
 
 
-_ModelSpecWithChangepoints = spec._ModelSpecWithChangepoints  # pylint: disable=protected-access
-
-
 class TimeVaryingPriorSamplingTest(
     test_utils.MeridianTestCase,
     parameterized.TestCase,
@@ -1155,7 +1152,7 @@ class TimeVaryingPriorSamplingTest(
   def _context(self, **spec_kwargs) -> context.ModelContext:
     return context.ModelContext(
         input_data=self.short_input_data_with_media_and_rf,
-        model_spec=_ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints=self._changepoints, **spec_kwargs
         ),
     )
@@ -1163,7 +1160,7 @@ class TimeVaryingPriorSamplingTest(
   def test_stores_time_varying_parameters(self):
     meridian = model.Meridian(
         input_data=self.short_input_data_with_media_and_rf,
-        model_spec=_ModelSpecWithChangepoints(changepoints=self._changepoints),
+        model_spec=spec.ModelSpec(changepoints=self._changepoints),
     )
     meridian.sample_prior(n_draws=self._N_DRAWS, seed=1)
     prior = meridian.inference_data.prior  # pyrefly: ignore[missing-attribute]
@@ -1193,7 +1190,7 @@ class TimeVaryingPriorSamplingTest(
     for batch_size in (100, 2):
       meridian = model.Meridian(
           input_data=self.short_input_data_with_media_and_rf,
-          model_spec=_ModelSpecWithChangepoints(
+          model_spec=spec.ModelSpec(
               changepoints=self._changepoints
           ),
       )
@@ -1210,7 +1207,7 @@ class TimeVaryingPriorSamplingTest(
   def test_stores_time_varying_parameters_of_media_only(self):
     meridian = model.Meridian(
         input_data=self.short_input_data_with_media_and_rf,
-        model_spec=_ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={self._media[1]: self._changepoints[self._media[1]]}
         ),
     )
@@ -1242,7 +1239,7 @@ class TimeVaryingPriorSamplingTest(
   ):
     data = self.short_input_data_with_media_and_rf
     # Only a media channel has changepoints, so the RF coordinate is empty.
-    media_only_spec = _ModelSpecWithChangepoints(
+    media_only_spec = spec.ModelSpec(
         changepoints={self._media[1]: self._changepoints[self._media[1]]}
     )
     meridian = model.Meridian(input_data=data, model_spec=media_only_spec)
@@ -1263,7 +1260,7 @@ class TimeVaryingPriorSamplingTest(
       model.Meridian(
           input_data=data,
           model_spec=(
-              _ModelSpecWithChangepoints(changepoints=self._changepoints)
+              spec.ModelSpec(changepoints=self._changepoints)
               if has_changepoints
               else spec.ModelSpec()
           ),
@@ -1274,7 +1271,7 @@ class TimeVaryingPriorSamplingTest(
     data = self.short_input_data_with_media_and_rf
     draws = prior_sampler.PriorDistributionSampler(
         model_context=context.ModelContext(
-            input_data=data, model_spec=_ModelSpecWithChangepoints()
+            input_data=data, model_spec=spec.ModelSpec()
         )
     )(n_draws=self._N_DRAWS, seed=1)
     expected = prior_sampler.PriorDistributionSampler(
@@ -1403,7 +1400,7 @@ class TimeVaryingPriorSamplingTest(
     # channels of the type have changepoints.
     model_context = context.ModelContext(
         input_data=self.short_input_data_with_media_and_rf,
-        model_spec=_ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={channel: [dates[20]] for channel in channels},
             media_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI,
             rf_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI,
@@ -1579,7 +1576,7 @@ class TimeVaryingPriorSamplingTest(
     }
     model_context = context.ModelContext(
         input_data=data,
-        model_spec=_ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={
                 channel: [dates[len(dates) // 2]]
                 for channel in changepoint_channels.values()
@@ -1618,12 +1615,12 @@ class TimeVaryingPriorSamplingTest(
   def test_custom_zeta_prior_per_channel(self):
     model_context = context.ModelContext(
         input_data=self.short_input_data_with_media_and_rf,
-        model_spec=_ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={
                 self._media[0]: self._changepoints[self._media[1]],
                 self._media[1]: self._changepoints[self._media[1]],
             },
-            prior=prior_distribution._PriorDistributionWithChangepoints(
+            prior=prior_distribution.PriorDistribution(
                 zeta_m=backend.tfd.HalfNormal(
                     backend.to_tensor([0.01, 10.0], dtype=backend.float_dtype),
                     name=constants.ZETA_M,

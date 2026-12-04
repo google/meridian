@@ -53,12 +53,6 @@ _CUSTOM_DISTRIBUTIONS = {
     "CalibratedDistribution": calibration_base.CalibratedDistribution,
 }
 
-# The priors of time-varying media effects. Like in `constants`, they are kept
-# out of `ALL_PRIOR_DISTRIBUTION_PARAMETERS` until the feature is released.
-# TODO: Remove this when they move to
-# `ALL_PRIOR_DISTRIBUTION_PARAMETERS`.
-_TIME_VARYING_PRIOR_PARAMETERS = (constants.ZETA_M, constants.ZETA_RF)
-
 # Boolean constructor parameters that can't be detected from the `__init__`
 # signature default: `validate_args` and `allow_nan_stats` are shared by all
 # TFP distributions and bijectors but some classes only accept them through
@@ -123,26 +117,39 @@ class DistributionSerde(
     return self._function_registry
 
   def serialize(  # pyrefly: ignore[bad-override]
-      self, obj: pd.PriorDistribution
+      self,
+      obj: pd.PriorDistribution,
+      *,
+      include_changepoint_priors: bool | None = None,
   ) -> meridian_pb.PriorTfpDistributions:
     """Serializes Meridian priors into a `PriorTfpDistributions` proto.
 
-    The priors of time-varying media effects, `zeta_m` and `zeta_rf`, are
-    written only for a `prior_distribution._PriorDistributionWithChangepoints`.
-
     Args:
       obj: The Meridian priors container.
+      include_changepoint_priors: Whether to write the priors of time-varying
+        media effects, `zeta_m` and `zeta_rf`, which only a model with
+        changepoints uses. If `None`, each of them is written only if it isn't
+        its default, so that the priors of a model without changepoints
+        serialize without them. `MeridianSerde` writes them exactly for the
+        models with changepoints.
 
     Returns:
       A `PriorTfpDistributions` proto.
     """
     proto = meridian_pb.PriorTfpDistributions()
-    params = constants.ALL_PRIOR_DISTRIBUTION_PARAMETERS
-    if isinstance(obj, pd._PriorDistributionWithChangepoints):  # pylint: disable=protected-access
-      params += _TIME_VARYING_PRIOR_PARAMETERS
-    for param in params:
+    default_prior = None
+    for param in constants.ALL_PRIOR_DISTRIBUTION_PARAMETERS:
       if not hasattr(obj, param):
         continue
+      if param in constants.CHANGEPOINT_PRIOR_PARAMETERS:
+        if include_changepoint_priors is None:
+          default_prior = default_prior or pd.PriorDistribution()
+          if pd.distributions_are_equal(
+              getattr(obj, param), getattr(default_prior, param)
+          ):
+            continue
+        elif not include_changepoint_priors:
+          continue
       getattr(proto, param).CopyFrom(
           self._to_distribution_proto(getattr(obj, param))
       )
@@ -180,15 +187,10 @@ class DistributionSerde(
         serialize it with the new ones.
 
     Returns:
-      A deserialized `PriorDistribution` object. It is a
-      `prior_distribution._PriorDistributionWithChangepoints` if `serialized`
-      has priors for time-varying media effects.
+      A deserialized `PriorDistribution` object.
     """
     kwargs = {}
-    for param in (
-        constants.ALL_PRIOR_DISTRIBUTION_PARAMETERS
-        + _TIME_VARYING_PRIOR_PARAMETERS
-    ):
+    for param in constants.ALL_PRIOR_DISTRIBUTION_PARAMETERS:
       if not hasattr(serialized, param):
         continue
       # A parameter may be unspecified in a serialized proto message because:
@@ -222,8 +224,6 @@ class DistributionSerde(
             ) from e
 
         kwargs[param] = self._from_distribution_proto(param_name)
-    if any(param in kwargs for param in _TIME_VARYING_PRIOR_PARAMETERS):
-      return pd._PriorDistributionWithChangepoints(**kwargs)  # pylint: disable=protected-access
     return pd.PriorDistribution(**kwargs)
 
   def _to_distribution_proto(
