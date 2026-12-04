@@ -12,32 +12,32 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Which effect budget optimization uses for channels with changepoints.
+"""Changepoint effect options for budget optimization.
 
 A channel with changepoints has a different effect in each interval between
 its changepoints. Budget optimization has to assume one effect for each time
-period it optimizes. The classes in this module say which one:
+period it optimizes. The classes in this module specify which effect to use:
 
-* `Latest()`: the effect of each channel's latest interval, for every time
+* `Latest()`: Uses the effect of each channel's latest interval for every time
   period. This is the default of `BudgetOptimizer.optimize()` and
-  `BudgetOptimizer.create_optimization_grid()`, since budget optimization
+  `BudgetOptimizer.create_optimization_grid()` because budget optimization
   usually plans for the future.
-* `History()`: each time period's own effect, the same calculation as
-  `Analyzer.roi()`. Only defined for time periods in the training data.
-  `Analyzer` methods, such as `Analyzer.roi()` and
+* `History()`: Uses each time period's own effect, the same calculation as
+  `Analyzer.roi()`. This option is only defined for time periods in the
+  training data. `Analyzer` methods, such as `Analyzer.roi()` and
   `Analyzer.incremental_outcome()`, always use each time period's own effect,
   so with `History()` the optimizer's results for the original budget match the
-  Analyzer's.
-* `Interval(date=...)`: the effect of the interval that contains `date`, for
-  every time period.
+  results from `Analyzer`.
+* `Interval(date=...)`: Uses the effect of the interval that contains `date`
+  for every time period.
 
 To use a separate interval for each channel, pass a mapping from channel names
-to `Interval(date=...)` instead, for example:
+to `Interval(date=...)` instead. For example:
 
     {'TV': Interval(date='2025-03-03'), 'YouTube': Interval(date='2025-09-01')}
 
-Each channel in the mapping uses the effect of its own interval, for every time
-period. Channels with changepoints that the mapping leaves out use `Latest()`.
+Each channel in the mapping uses the effect of its own interval for every time
+period. Channels with changepoints omitted from the mapping use `Latest()`.
 
 Channels without changepoints have one effect, so every option gives them the
 same result.
@@ -83,17 +83,17 @@ class History:
 class Interval:
   """Uses the effect of the interval containing `date` for every time period.
 
+  To use a separate interval for each channel, map channel names to `Interval`
+  instances (for example, `{'TV': Interval(date='2025-03-03')}`). Channels with
+  changepoints omitted from the mapping use `Latest()`.
+
   Attributes:
-    date: A date in the training data, for example `'2025-03-03'`. For each
+    date: A date in the training data (for example, `'2025-03-03'`). For each
       channel with changepoints, the effect of the interval that contains this
       date is used. Channels can have different changepoints, so the date can
-      fall in a different interval for each channel. Can be a 'YYYY-MM-DD'
-      string, `datetime.date`, `datetime.datetime` or `np.datetime64`, and is
+      fall in a different interval for each channel. Can be a `'YYYY-MM-DD'`
+      string, `datetime.date`, `datetime.datetime`, or `np.datetime64`, and is
       stored as a `datetime.date`.
-
-  To use a separate interval for each channel, map channel names to `Interval`
-  instances, for example `{'TV': Interval(date='2025-03-03')}`. Channels with
-  changepoints that the mapping leaves out use `Latest()`.
   """
 
   date: tc.Date

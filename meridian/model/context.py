@@ -15,7 +15,7 @@
 """Defines ModelContext class for Meridian."""
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 import dataclasses
 import datetime
 import functools
@@ -34,6 +34,7 @@ from meridian.model import media
 from meridian.model import prior_distribution
 from meridian.model import spec
 from meridian.model import transformers
+from meridian.model.calibration import base as calibration_base
 import numpy as np
 
 __all__ = [
@@ -803,7 +804,7 @@ def _compile_changepoints(
 
   Args:
     changepoints_spec: Maps a paid media or RF channel name to its changepoint
-      dates, as normalized by `spec._ModelSpecWithChangepoints`.
+      dates, as normalized by `spec.ModelSpec`.
     dates: The time coordinates of the input data, in order.
     paid_channels: The names of the paid media and RF channels.
     other_channels: The names of the organic media, organic RF and non-media
@@ -1991,7 +1992,9 @@ class ModelContext:
     A custom prior that no channel of its type uses gets a warning. With
     changepoints, a custom prior that some channels of its type use and others
     don't gets an info message instead, which names the channels that don't use
-    it.
+    it. If the prior is calibrated for any of those channels, it also gets a
+    warning. Without changepoints on any channel of its type, a custom `zeta_m`
+    or `zeta_rf` prior gets a warning.
     """
     default_distribution = prior_distribution.PriorDistribution()
     for ignored_priors_dict, is_rf in (
@@ -2028,14 +2031,46 @@ class ModelContext:
       # with changepoints, or only those without.
       for prior, setting_names in ignoring_settings.items():
         if len(setting_names) < len(prior_types):
-          self._log_partly_ignored_prior(
+          self._report_partly_ignored_prior(
               is_rf, prior, setting_names[0], prior_types[setting_names[0]]
           )
+    if not self._changepoints:
+      if not all(
+          prior_distribution.distributions_are_equal(
+              getattr(self._model_spec.prior, prior),
+              getattr(default_distribution, prior),
+          )
+          for prior in constants.CHANGEPOINT_PRIOR_PARAMETERS
+      ):
+        warnings.warn(
+            "The `zeta_m` and `zeta_rf` priors are ignored because the model"
+            " has no `changepoints`."
+        )
+    else:
+      for prior, changepoint_info, channel_type in (
+          (constants.ZETA_M, self._media_changepoint_info, "paid media"),
+          (constants.ZETA_RF, self._rf_changepoint_info, "RF"),
+      ):
+        if (
+            changepoint_info is None
+            and not prior_distribution.distributions_are_equal(
+                getattr(self._model_spec.prior, prior),
+                getattr(default_distribution, prior),
+            )
+        ):
+          warnings.warn(
+              f"The `{prior}` prior is ignored because no {channel_type}"
+              " channels have `changepoints`."
+          )
 
-  def _log_partly_ignored_prior(
+  def _report_partly_ignored_prior(
       self, is_rf: bool, prior: str, prior_type_name: str, prior_type: str
   ):
-    """Logs which channels don't use a custom prior that other channels use.
+    """Reports which channels don't use a custom prior that other channels use.
+
+    The channels are named in an info message. If the prior is calibrated for
+    any of them, a warning names those channels, because their calibration has
+    no effect on the model.
 
     Args:
       is_rf: Whether the channels are the RF channels rather than the paid media
@@ -2066,6 +2101,36 @@ class ModelContext:
         [str(channel) for channel in channels.values[channel_mask]],
         prior_type_name,
         prior_type,
+    )
+    distribution = getattr(self._model_spec.prior, prior)
+    if not isinstance(distribution, calibration_base.CalibratedDistribution):
+      return
+    is_calibrated = np.asarray(distribution.get_calibration_status())
+    # A prior with the wrong number of channels gets an error when the priors
+    # are broadcast.
+    if is_calibrated.shape != channel_mask.shape:
+      return
+    calibrated_channels = [
+        str(channel)
+        for channel in channels.values[channel_mask & is_calibrated]
+    ]
+    if not calibrated_channels:
+      return
+    parameters = (
+        constants.RF_TREATMENT_PARAMETERS
+        if is_rf
+        else constants.MEDIA_TREATMENT_PARAMETERS
+    )
+    prior_type_of_prior = next(
+        treatment_prior_type
+        for treatment_prior_type, parameter in parameters.items()
+        if parameter == prior
+    )
+    warnings.warn(
+        f"The calibrated prior `{prior}` is not used for the calibrated"
+        f" channels {calibrated_channels}, because `{prior_type_name}` is"
+        f' "{prior_type}". Their calibration has no effect on the model. To'
+        f' use it, set `{prior_type_name}` to "{prior_type_of_prior}".'
     )
 
   def _validate_mroi_priors_non_revenue(self):
@@ -2325,9 +2390,7 @@ class ModelContext:
               self._changepoint_media_effects_dist,
               "changepoint_media_effects_dist",
               # Like `media_prior_type` above, also for RF channels.
-              # TODO: Read the field directly once it moves to
-              # `ModelSpec`.
-              getattr(self._model_spec, "changepoint_media_prior_type", None),
+              self._model_spec.changepoint_media_prior_type,
           ),
       ]
     for channels, effects_dist, setting, set_prior_type in checks:
@@ -2352,9 +2415,6 @@ class ModelContext:
 
   # --------------------------------------------------------------------------
   # Time-varying media effects.
-  #
-  # Only `spec._ModelSpecWithChangepoints` has `changepoints`, so it is read
-  # with `getattr`. These members are private until the feature is released.
   # --------------------------------------------------------------------------
 
   @functools.cached_property
@@ -2370,13 +2430,12 @@ class ModelContext:
       ValueError: If a channel is not a paid media or RF channel, or a
         changepoint is not a valid date for the input data.
     """
-    # TODO: Read `self._model_spec.changepoints` directly once
-    # `changepoints` moves to `ModelSpec`.
-    changepoints_spec = getattr(self._model_spec, "changepoints", None)
+    changepoints_spec = self._model_spec.changepoints
     if not changepoints_spec:
       return {}
     return _compile_changepoints(
-        changepoints_spec,
+        # `ModelSpec` stores the dates as tuples of `datetime.date`.
+        cast(Mapping[str, Sequence[datetime.date]], changepoints_spec),
         dates=self._input_data.time_coordinates.all_dates,
         paid_channels=(
             self._coordinate_names(self._input_data.media_channel)
@@ -2580,25 +2639,13 @@ class ModelContext:
 
     Unlike `media_effects_dist`, it also applies to national models.
     """
-    # TODO: Read `self._model_spec.changepoint_media_effects_dist`
-    # directly once it moves to `ModelSpec`.
-    return getattr(
-        self._model_spec,
-        "changepoint_media_effects_dist",
-        constants.MEDIA_EFFECTS_LOG_NORMAL,
-    )
+    return self._model_spec.changepoint_media_effects_dist
 
   def _changepoint_prior_type(self, is_rf: bool) -> str:
     """The prior type of the paid media or RF channels with changepoints."""
-    # TODO: Read the fields of `self._model_spec` directly once
-    # they move to `ModelSpec`.
-    return getattr(
-        self._model_spec,
-        "changepoint_rf_prior_type"
-        if is_rf
-        else "changepoint_media_prior_type",
-        constants.TREATMENT_PRIOR_TYPE_ROI,
-    )
+    if is_rf:
+      return self._model_spec.changepoint_rf_prior_type
+    return self._model_spec.changepoint_media_prior_type
 
   def _paid_prior_types(self, is_rf: bool) -> dict[str, str]:
     """The prior types that the paid media or RF channels use.
@@ -2689,23 +2736,6 @@ class ModelContext:
     """The changepoints of the RF channels, or `None` if they have none."""
     return self._get_changepoint_info(self._input_data.rf_channel)
 
-  @property
-  def _changepoint_prior_broadcast(
-      self,
-  ) -> prior_distribution._PriorDistributionWithChangepoints:  # pylint: disable=protected-access
-    """`prior_broadcast` of a model with changepoints, with the `zeta` priors.
-
-    Raises:
-      ValueError: If the model has no changepoints.
-    """
-    prior = self.prior_broadcast
-    if not isinstance(
-        prior,
-        prior_distribution._PriorDistributionWithChangepoints,  # pylint: disable=protected-access
-    ):
-      raise ValueError("The model has no changepoints.")
-    return prior
-
   def _changepoint_inference_data_coords(self) -> dict[str, np.ndarray]:
     """The inference data coordinates of the time-varying parameters."""
     media_info = self._media_changepoint_info
@@ -2735,37 +2765,17 @@ class ModelContext:
     else:
       agg_total_spend = np.sum(total_spend, axis=(0, 1))
 
-    prior_with_changepoints_cls = (
-        prior_distribution._PriorDistributionWithChangepoints  # pylint: disable=protected-access
-    )
-    broadcast: Callable[..., prior_distribution.PriorDistribution] = (
-        self._model_spec.prior.broadcast
-    )
+    # Only a model with changepoints broadcasts the priors of time-varying
+    # media effects, `zeta_m` and `zeta_rf`.
+    n_changepoint_media_channels = None
+    n_changepoint_rf_channels = None
     if self._changepoints:
-      # Models with changepoints also need the time-varying priors.
-      prior = prior_with_changepoints_cls.from_prior(self._model_spec.prior)
       media_info = self._media_changepoint_info
       rf_info = self._rf_changepoint_info
-      broadcast = functools.partial(
-          prior.broadcast,
-          n_changepoint_media_channels=(
-              media_info.n_channels if media_info else 0
-          ),
-          n_changepoint_rf_channels=rf_info.n_channels if rf_info else 0,
-      )
-    elif isinstance(self._model_spec.prior, prior_with_changepoints_cls):
-      # Without changepoints, broadcast like a regular prior so that the model
-      # is the same as one built from a `PriorDistribution`.
-      warnings.warn(
-          "The `zeta_m` and `zeta_rf` priors are ignored because the model has"
-          " no `changepoints`."
-      )
-      broadcast = functools.partial(
-          prior_distribution.PriorDistribution.broadcast,
-          self._model_spec.prior,
-      )
+      n_changepoint_media_channels = media_info.n_channels if media_info else 0
+      n_changepoint_rf_channels = rf_info.n_channels if rf_info else 0
 
-    return broadcast(
+    return self._model_spec.prior.broadcast(
         n_geos=self.n_geos,
         n_media_channels=self.n_media_channels,
         n_rf_channels=self.n_rf_channels,
@@ -2779,6 +2789,8 @@ class ModelContext:
         set_total_media_contribution_prior=self._set_total_media_contribution_prior,
         kpi=np.sum(self._input_data.kpi.values),
         total_spend=agg_total_spend,
+        n_changepoint_media_channels=n_changepoint_media_channels,
+        n_changepoint_rf_channels=n_changepoint_rf_channels,
     )
 
   @functools.cached_property

@@ -12,10 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import dataclasses
 import datetime
+import pickle
 import types
-from typing import Any
+from typing import Any, cast
+import warnings
+
 from absl.testing import absltest
 from absl.testing import parameterized
 from meridian import backend
@@ -24,6 +28,7 @@ from meridian.model import prior_distribution
 from meridian.model import spec
 from meridian.model.calibration import base as calibration_base
 import numpy as np
+import pandas as pd
 
 
 class ModelSpecTest(parameterized.TestCase):
@@ -1554,21 +1559,80 @@ class HoldoutSpecTest(parameterized.TestCase):
       spec.HoldoutSpec(rhs, resolved=[])
 
 
-_ModelSpecWithChangepoints = spec._ModelSpecWithChangepoints  # pylint: disable=protected-access
 _DEC_30 = datetime.date(2024, 12, 30)
 
 
-class ModelSpecWithChangepointsTest(parameterized.TestCase):
+class ModelSpecChangepointsTest(parameterized.TestCase):
 
-  def test_model_spec_has_no_changepoints_field(self):
-    self.assertNotIn(
-        "changepoints", [f.name for f in dataclasses.fields(spec.ModelSpec)]
+  def test_changepoint_fields_are_the_last_fields(self):
+    # New fields go at the end, so that positional arguments keep their
+    # meaning.
+    names = [f.name for f in dataclasses.fields(spec.ModelSpec)]
+    self.assertEqual(
+        names[-5:],
+        [
+            "allows_negative_aggregate_baseline",
+            "changepoints",
+            "changepoint_media_effects_dist",
+            "changepoint_media_prior_type",
+            "changepoint_rf_prior_type",
+        ],
     )
 
   def test_default_is_none(self):
-    model_spec = _ModelSpecWithChangepoints()
-    self.assertIsNone(model_spec.changepoints)
-    self.assertIsInstance(model_spec, spec.ModelSpec)
+    self.assertIsNone(spec.ModelSpec().changepoints)
+
+  def test_spec_pickled_before_the_changepoint_fields_gets_the_defaults(self):
+    model_spec = spec.ModelSpec(max_lag=4)
+    # Unpickling restores the saved attributes without calling `__init__`. A
+    # spec that was pickled before the changepoint fields were added has none
+    # of them.
+    state = {
+        name: value
+        for name, value in model_spec.__dict__.items()
+        if not name.startswith("changepoint")
+    }
+    restored = object.__new__(spec.ModelSpec)
+    restored.__dict__.update(state)
+
+    self.assertEqual(restored.max_lag, 4)
+    self.assertIsNone(restored.changepoints)
+    self.assertEqual(restored.changepoint_media_effects_dist, "log_normal")
+    self.assertEqual(restored.changepoint_media_prior_type, "roi")
+    self.assertEqual(restored.changepoint_rf_prior_type, "roi")
+
+  def test_pickle_round_trip_with_changepoints(self):
+    model_spec = spec.ModelSpec(
+        prior=prior_distribution.PriorDistribution(
+            zeta_m=backend.tfd.HalfNormal(
+                backend.np_float_dtype(0.3), name=constants.ZETA_M
+            ),
+            zeta_rf=backend.tfd.HalfNormal(
+                backend.np_float_dtype(0.4), name=constants.ZETA_RF
+            ),
+        ),
+        changepoints={"TV": ["2024-12-30"]},
+        changepoint_media_effects_dist="normal",
+        changepoint_media_prior_type="mroi",
+        changepoint_rf_prior_type="contribution",
+    )
+
+    self.assertNotEmpty(pickle.dumps(model_spec))
+    # `copy.deepcopy` uses the same reduce/setstate protocol as `pickle`.
+    restored = copy.deepcopy(model_spec)
+
+    self.assertEqual(restored.changepoints, {"TV": (_DEC_30,)})
+    self.assertEqual(restored.changepoint_media_effects_dist, "normal")
+    self.assertEqual(restored.changepoint_media_prior_type, "mroi")
+    self.assertEqual(restored.changepoint_rf_prior_type, "contribution")
+    self.assertAlmostEqual(float(restored.prior.zeta_m.scale), 0.3)
+    self.assertAlmostEqual(float(restored.prior.zeta_rf.scale), 0.4)
+
+  def test_spec_without_changepoints_has_no_warnings(self):
+    with warnings.catch_warnings(record=True) as caught:
+      warnings.simplefilter("always")
+      spec.ModelSpec()
+    self.assertEmpty(caught)
 
   @parameterized.named_parameters(
       ("strings", {"TV": ["2024-12-30"]}, {"TV": (_DEC_30,)}),
@@ -1591,7 +1655,7 @@ class ModelSpecWithChangepointsTest(parameterized.TestCase):
       ("empty_mapping", {}, {}),
   )
   def test_changepoints_are_normalized_to_dates(self, changepoints, expected):
-    model_spec = _ModelSpecWithChangepoints(changepoints=changepoints)
+    model_spec = spec.ModelSpec(changepoints=changepoints)
     self.assertEqual(model_spec.changepoints, expected)
     assert model_spec.changepoints is not None
     for dates in model_spec.changepoints.values():
@@ -1599,14 +1663,13 @@ class ModelSpecWithChangepointsTest(parameterized.TestCase):
         self.assertIs(type(date), datetime.date)
 
   def test_replace_keeps_changepoints(self):
-    model_spec = _ModelSpecWithChangepoints(changepoints={"TV": ["2024-12-30"]})
+    model_spec = spec.ModelSpec(changepoints={"TV": ["2024-12-30"]})
     replaced = dataclasses.replace(model_spec, max_lag=4)
-    self.assertIsInstance(replaced, _ModelSpecWithChangepoints)
     self.assertEqual(replaced.changepoints, {"TV": (_DEC_30,)})
 
-  def test_base_validation_still_runs(self):
+  def test_other_fields_are_validated_with_changepoints(self):
     with self.assertRaisesRegex(ValueError, "media_effects_dist"):
-      _ModelSpecWithChangepoints(
+      spec.ModelSpec(
           media_effects_dist="bad", changepoints={"TV": ["2024-12-30"]}
       )
 
@@ -1623,21 +1686,31 @@ class ModelSpecWithChangepointsTest(parameterized.TestCase):
       ("empty_array", {"TV": np.array([])}, "is empty"),
       ("integer_position", {"TV": [52]}, "52 of channel 'TV' is not a date"),
       ("none_element", {"TV": [None]}, "None of channel 'TV' is not a date"),
+      (
+          "numpy_missing_date",
+          {"TV": [np.datetime64("NaT")]},
+          "is not a date",
+      ),
+      (
+          "pandas_missing_date",
+          {"TV": [pd.NaT]},
+          "NaT of channel 'TV' is not a date",
+      ),
       ("wrong_format", {"TV": ["12/30/2024"]}, "is not a date"),
   )
   def test_invalid_changepoints_raise(self, changepoints, message):
     with self.assertRaisesRegex(ValueError, message):
-      _ModelSpecWithChangepoints(changepoints=changepoints)
+      spec.ModelSpec(changepoints=changepoints)
 
   def test_changepoint_media_effects_dist_defaults_to_log_normal(self):
-    model_spec = _ModelSpecWithChangepoints(media_effects_dist="normal")
+    model_spec = spec.ModelSpec(media_effects_dist="normal")
     self.assertEqual(
         model_spec.changepoint_media_effects_dist,
         constants.MEDIA_EFFECTS_LOG_NORMAL,
     )
 
   def test_replace_keeps_changepoint_media_effects_dist(self):
-    model_spec = _ModelSpecWithChangepoints(
+    model_spec = spec.ModelSpec(
         changepoints={"TV": ["2024-12-30"]},
         changepoint_media_effects_dist="normal",
     )
@@ -1648,10 +1721,10 @@ class ModelSpecWithChangepointsTest(parameterized.TestCase):
     with self.assertRaisesRegex(
         ValueError, "`changepoint_media_effects_dist` must be one of"
     ):
-      _ModelSpecWithChangepoints(changepoint_media_effects_dist="bad")
+      spec.ModelSpec(changepoint_media_effects_dist="bad")
 
   def test_changepoint_prior_types_default_to_roi(self):
-    model_spec = _ModelSpecWithChangepoints(
+    model_spec = spec.ModelSpec(
         media_prior_type="coefficient", rf_prior_type="coefficient"
     )
     self.assertEqual(model_spec.changepoint_media_prior_type, "roi")
@@ -1663,10 +1736,7 @@ class ModelSpecWithChangepointsTest(parameterized.TestCase):
   )
   def test_invalid_changepoint_prior_type_raises(self, field: str):
     with self.assertRaisesRegex(ValueError, f"`{field}` must be one of"):
-      if field == "changepoint_media_prior_type":
-        _ModelSpecWithChangepoints(changepoint_media_prior_type="beta")
-      else:
-        _ModelSpecWithChangepoints(changepoint_rf_prior_type="beta")
+      spec.ModelSpec(**cast(Any, {field: "beta"}))
 
 
 if __name__ == "__main__":

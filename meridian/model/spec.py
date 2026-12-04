@@ -567,6 +567,45 @@ class ModelSpec:
       individual geos or time periods may still be negative. Setting this to
       `False` requires `prior.knot_values` to be a `Normal` distribution with
       `loc=0` and a common `scale` across all knots. Default: `True`.
+    changepoints: An optional mapping from paid media or reach and frequency
+      (RF) channel names to the dates where the channel's effect may change.
+      Each date must be a time coordinate of the input data other than the
+      first and starts a new interval. The model fits a separate effect of the
+      channel for each interval. For example, `{'TV': ['2024-12-30']}` gives TV
+      one effect before `'2024-12-30'` and another from then on. Channels that
+      aren't listed keep one effect for all time periods. Channels can have
+      different changepoints, and a channel can have at most `n_times - 2` of
+      them. Dates can be `datetime.date`, `datetime.datetime`, `np.datetime64`,
+      or `'YYYY-MM-DD'` strings, in any order, and are stored as tuples of
+      `datetime.date`.
+
+      An ROI calibration period (`roi_calibration`, `rf_roi_calibration`, or
+      the deprecated `roi_calibration_period` and `rf_roi_calibration_period`)
+      that covers only some time periods of a channel with changepoints is not
+      supported: building the model raises an error. Two-stage (full-funnel)
+      models (`AnalyzerFullFunnel` in the full-funnel demo notebook) are not
+      supported. `WeeklyOptimizationGrid`, `BudgetOptimizationProcessor`,
+      `ReachFrequencyOptimizationProcessor`, and budget optimization in the
+      scenario planner's `MmmUiProtoGenerator` raise `NotImplementedError` for
+      a model with changepoints. Use
+      `BudgetOptimizer.optimize(changepoint_effect=...)` instead. Default:
+      `None`, which means no time-varying effects.
+    changepoint_media_effects_dist: A string to specify the distribution of the
+      media random effects of the paid media and RF channels in `changepoints`.
+      Allowed values: `'normal'` or `'log_normal'`. Other channels use
+      `media_effects_dist`. Unlike `media_effects_dist`, this setting also
+      applies to a national-level model. Only used if `changepoints` is set.
+      Default: `'log_normal'`.
+    changepoint_media_prior_type: A string to specify the prior type of the
+      paid media channels in `changepoints`. Allowed values: `'roi'`, `'mroi'`,
+      `'contribution'`, or `'coefficient'`. It selects the `PriorDistribution`
+      parameter in the same way as `media_prior_type`, which the other paid
+      media channels use. Only used if `changepoints` is set. Default: `'roi'`.
+    changepoint_rf_prior_type: A string to specify the prior type of the RF
+      channels in `changepoints`. Allowed values: `'roi'`, `'mroi'`,
+      `'contribution'`, or `'coefficient'`. It selects the `PriorDistribution`
+      parameter in the same way as `rf_prior_type`, which the other RF channels
+      use. Only used if `changepoints` is set. Default: `'roi'`.
   """
 
   prior: prior_distribution.PriorDistribution = dataclasses.field(
@@ -603,6 +642,10 @@ class ModelSpec:
   saturation_spec: str | Mapping[str, str] = constants.HILL
   enable_aks: bool = False
   allows_negative_aggregate_baseline: bool = True
+  changepoints: Mapping[str, Collection[time_coordinates.Date]] | None = None
+  changepoint_media_effects_dist: str = constants.MEDIA_EFFECTS_LOG_NORMAL
+  changepoint_media_prior_type: str = constants.TREATMENT_PRIOR_TYPE_ROI
+  changepoint_rf_prior_type: str = constants.TREATMENT_PRIOR_TYPE_ROI
 
   def __post_init__(self) -> None:
     # Validate media_effects_dist.
@@ -940,6 +983,78 @@ class ModelSpec:
       )
     self._validate_calibrated_priors()
     self.validate_knot_values_prior()
+    self._validate_changepoints()
+
+  def _validate_changepoints(self) -> None:
+    """Validates `changepoints` and its settings, and normalizes the dates.
+
+    The dates are only checked to be dates here. `Meridian` checks them against
+    the input data when the model is built.
+
+    Raises:
+      ValueError: If a changepoint setting has a value that isn't allowed, or
+        if `changepoints` isn't a mapping from channel names to non-empty
+        collections of dates.
+    """
+    for name, prior_type in (
+        ("changepoint_media_prior_type", self.changepoint_media_prior_type),
+        ("changepoint_rf_prior_type", self.changepoint_rf_prior_type),
+    ):
+      if prior_type not in constants.PAID_TREATMENT_PRIOR_TYPES:
+        raise ValueError(
+            f"`{name}` must be one of"
+            f" {sorted(constants.PAID_TREATMENT_PRIOR_TYPES)}, got"
+            f" {prior_type!r}."
+        )
+    if (
+        self.changepoint_media_effects_dist
+        not in constants.MEDIA_EFFECTS_DISTRIBUTIONS
+    ):
+      raise ValueError(
+          "`changepoint_media_effects_dist` must be one of"
+          f" {sorted(constants.MEDIA_EFFECTS_DISTRIBUTIONS)}, got"
+          f" {self.changepoint_media_effects_dist!r}."
+      )
+    if self.changepoints is None:
+      return
+    if not isinstance(self.changepoints, Mapping):
+      raise ValueError(
+          "`changepoints` must map channel names to lists of dates, for"
+          f" example {{'TV': ['2024-12-30']}}, got {self.changepoints!r}."
+      )
+    normalized = {}
+    for channel, dates in self.changepoints.items():
+      if isinstance(dates, (str, datetime.date, np.datetime64)) or (
+          not isinstance(dates, Collection)
+      ):
+        raise ValueError(
+            f"`changepoints[{channel!r}]` must be a list of dates, got"
+            f" {dates!r}."
+        )
+      if not list(dates):  # `list` so that numpy arrays work too.
+        raise ValueError(
+            f"`changepoints[{channel!r}]` is empty. List at least one date, or"
+            " remove the channel to keep one effect for all time periods."
+        )
+      normalized_dates = []
+      for date in dates:
+        message = (
+            f"The changepoint {date!r} of channel {channel!r} is not a date."
+            " Use 'YYYY-MM-DD' strings or `datetime.date` values."
+        )
+        try:
+          normalized_date = time_coordinates.normalize_date(date)
+        except (TypeError, ValueError) as e:
+          raise ValueError(message) from e
+        # Missing dates, such as `np.datetime64('NaT')` and `pd.NaT`, normalize
+        # to `None` or `NaT` rather than a `datetime.date`.
+        if not isinstance(normalized_date, datetime.date) or isinstance(
+            normalized_date, datetime.datetime
+        ):
+          raise ValueError(message)
+        normalized_dates.append(normalized_date)
+      normalized[channel] = tuple(normalized_dates)
+    object.__setattr__(self, "changepoints", normalized)
 
   def validate_knot_values_prior(self) -> None:
     """Validates `prior.knot_values` when negative baseline is disallowed."""
@@ -1081,98 +1196,3 @@ class ModelSpec:
     else:
       return constants.TREATMENT_PRIOR_TYPE_ROI
 
-
-# TODO: Move `changepoints` to `ModelSpec` when time-varying media
-# effects are released.
-@dataclasses.dataclass(frozen=True)
-class _ModelSpecWithChangepoints(ModelSpec):
-  """A `ModelSpec` with time-varying media effects. Internal only.
-
-  `WeeklyOptimizationGrid`, `BudgetOptimizationProcessor`,
-  `ReachFrequencyOptimizationProcessor` and budget optimization in the scenario
-  planner's `MmmUiProtoGenerator` raise `NotImplementedError` for a model with
-  changepoints. Use `BudgetOptimizer.optimize` instead.
-
-  Attributes:
-    changepoints: Maps a paid media or reach and frequency channel name to the
-      dates where its effect may change. Each date must be a time coordinate of
-      the input data other than the first, and starts a new interval. For
-      example, `{'TV': ['2024-12-30']}` gives TV one effect before 2024-12-30
-      and another from then on. Channels that aren't listed keep one effect for
-      all time periods. Dates can be `datetime.date`, `datetime.datetime`,
-      `np.datetime64` or 'YYYY-MM-DD' strings, and are stored as tuples of
-      `datetime.date`. Default: `None`, which means no time-varying effects.
-    changepoint_media_effects_dist: The distribution of the media random effects
-      of the paid media and RF channels in `changepoints`, either `'log_normal'`
-      or `'normal'`. Other channels use `media_effects_dist`. Unlike
-      `media_effects_dist`, it also applies to national models. Default:
-      `'log_normal'`.
-    changepoint_media_prior_type: The prior type of the paid media channels in
-      `changepoints`: `'roi'`, `'mroi'`, `'contribution'` or `'coefficient'`.
-      Other paid media channels use `media_prior_type`. Default: `'roi'`.
-    changepoint_rf_prior_type: The prior type of the RF channels in
-      `changepoints`: `'roi'`, `'mroi'`, `'contribution'` or `'coefficient'`.
-      Other RF channels use `rf_prior_type`. Default: `'roi'`.
-  """
-
-  changepoints: Mapping[str, Collection[time_coordinates.Date]] | None = None
-  changepoint_media_effects_dist: str = constants.MEDIA_EFFECTS_LOG_NORMAL
-  changepoint_media_prior_type: str = constants.TREATMENT_PRIOR_TYPE_ROI
-  changepoint_rf_prior_type: str = constants.TREATMENT_PRIOR_TYPE_ROI
-
-  def __post_init__(self) -> None:
-    super().__post_init__()
-    for name, prior_type in (
-        ("changepoint_media_prior_type", self.changepoint_media_prior_type),
-        ("changepoint_rf_prior_type", self.changepoint_rf_prior_type),
-    ):
-      if prior_type not in constants.PAID_TREATMENT_PRIOR_TYPES:
-        raise ValueError(
-            f"`{name}` must be one of"
-            f" {sorted(constants.PAID_TREATMENT_PRIOR_TYPES)}, got"
-            f" {prior_type!r}."
-        )
-    if (
-        self.changepoint_media_effects_dist
-        not in constants.MEDIA_EFFECTS_DISTRIBUTIONS
-    ):
-      raise ValueError(
-          "`changepoint_media_effects_dist` must be one of"
-          f" {sorted(constants.MEDIA_EFFECTS_DISTRIBUTIONS)}, got"
-          f" {self.changepoint_media_effects_dist!r}."
-      )
-    if self.changepoints is None:
-      return
-    if not isinstance(self.changepoints, Mapping):
-      raise ValueError(
-          "`changepoints` must map channel names to lists of dates, for"
-          f" example {{'TV': ['2024-12-30']}}, got {self.changepoints!r}."
-      )
-    normalized = {}
-    for channel, dates in self.changepoints.items():
-      if isinstance(dates, (str, datetime.date, np.datetime64)) or (
-          not isinstance(dates, Collection)
-      ):
-        raise ValueError(
-            f"`changepoints[{channel!r}]` must be a list of dates, got"
-            f" {dates!r}."
-        )
-      if not list(dates):  # `list` so that numpy arrays work too.
-        raise ValueError(
-            f"`changepoints[{channel!r}]` is empty. List at least one date, or"
-            " remove the channel to keep one effect for all time periods."
-        )
-      normalized_dates = []
-      for date in dates:
-        try:
-          normalized_date = time_coordinates.normalize_date(date)
-          if normalized_date is None:
-            raise ValueError
-          normalized_dates.append(normalized_date)
-        except ValueError as e:
-          raise ValueError(
-              f"The changepoint {date!r} of channel {channel!r} is not a date."
-              " Use 'YYYY-MM-DD' strings or `datetime.date` values."
-          ) from e
-      normalized[channel] = tuple(normalized_dates)
-    object.__setattr__(self, "changepoints", normalized)

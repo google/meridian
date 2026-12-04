@@ -344,13 +344,9 @@ class Analyzer:
     # backend.function computation graphs: it should be frozen for no more
     # internal states mutation before those graphs execute.
     self._model_context = tensors.get_model_context(meridian, model_context)
-    # Only the private `spec._ModelSpecWithChangepoints` has `changepoints`, so
-    # it is read with `getattr`. The `Mapping` check is needed because tests
-    # here and downstream often pass mock models, whose attributes are always
-    # truthy.
-    # TODO: Read `model_spec.changepoints` directly once
-    # `changepoints` moves to `ModelSpec`.
-    changepoints = getattr(self._model_context.model_spec, "changepoints", None)
+    # The `Mapping` check is needed because tests here and downstream often
+    # pass mock models, whose attributes are always truthy.
+    changepoints = self._model_context.model_spec.changepoints
     self._has_changepoints = isinstance(changepoints, Mapping) and bool(
         changepoints
     )
