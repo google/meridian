@@ -201,7 +201,9 @@ class ModelDiagnostics:
 
     Args:
       parameter: Model parameter name to plot. By default, the ROI parameter is
-        shown if a name is not specified.
+        shown if a name is not specified. For a paid media or RF channel's ROI,
+        mROI, or contribution parameter (such as `roi_m` or `roi_rf`), only the
+        channels whose prior type uses the parameter are plotted.
       num_geos: Number of largest geos by population to show in the plots for
         the geo-level parameters. By default, only the top three largest geos
         are shown.
@@ -249,8 +251,13 @@ class ModelDiagnostics:
             ' model.'
         )
 
-    prior_dat = self._meridian.inference_data.prior[parameter]  # pyrefly: ignore[missing-attribute]
-    posterior_dat = self._meridian.inference_data.posterior[parameter]  # pyrefly: ignore[missing-attribute]
+    channels_with_prior = self._channels_with_prior_on(parameter)
+    prior_dat = self._meridian.inference_data.prior[parameter].isel(  # pyrefly: ignore[missing-attribute]
+        channels_with_prior
+    )
+    posterior_dat = self._meridian.inference_data.posterior[parameter].isel(  # pyrefly: ignore[missing-attribute]
+        channels_with_prior
+    )
     prior_df = (
         prior_dat.to_dataframe().reset_index().drop(columns=[c.CHAIN, c.DRAW])
     )
@@ -321,6 +328,49 @@ class ModelDiagnostics:
         .configure_axis(**formatter.TEXT_CONFIG)
         .interactive()
     )
+
+  def _channels_with_prior_on(self, parameter: str) -> Mapping[str, np.ndarray]:
+    """Returns the channels that have draws of a parameter to plot.
+
+    The prior type of a paid media or reach and frequency channel sets which
+    parameter the channel has a prior on: its ROI, mROI, contribution or
+    coefficient. When channels of the same kind have different prior types, an
+    ROI, mROI or contribution parameter such as `roi_m` has draws only for the
+    channels with that prior type. The other channels have NaN.
+
+    The channels are selected by prior type rather than by dropping NaN draws,
+    so that unexpected NaN draws of a selected channel still show in the plot.
+
+    Args:
+      parameter: A model parameter name.
+
+    Returns:
+      A selection for `xarray.DataArray.isel`: the channel dimension of
+      `parameter` mapped to the positions of the channels whose prior type uses
+      `parameter`. Empty, which selects everything, if `parameter` isn't an ROI,
+      mROI or contribution parameter of the paid channels, or if all or none of
+      the channels use it.
+    """
+    for is_rf, channel_dim, parameters in (
+        (False, c.MEDIA_CHANNEL, c.MEDIA_TREATMENT_PARAMETERS),
+        (True, c.RF_CHANNEL, c.RF_TREATMENT_PARAMETERS),
+    ):
+      for prior_type, name in parameters.items():
+        # `beta_m` and `beta_rf` have draws for all channels.
+        if (
+            name != parameter
+            or prior_type == c.TREATMENT_PRIOR_TYPE_COEFFICIENT
+        ):
+          continue
+        has_prior = self._meridian.model_context._channels_using_prior_type(  # pylint: disable=protected-access
+            is_rf, prior_type
+        )
+        # If no channel has the prior, the draws don't match the model, so all
+        # channels are plotted.
+        if has_prior.all() or not has_prior.any():
+          return {}
+        return {channel_dim: np.flatnonzero(has_prior)}
+    return {}
 
   def plot_rhat_boxplot(self) -> alt.Chart:
     """Plots the R-hat box plot.
