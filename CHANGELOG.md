@@ -55,6 +55,9 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
     happen when trimming the grid for channels". The constraints are now
     computed from the same unrounded channel spend that the optimizer uses.
     Data exported with versions 2.2.1 and 2.2.2 must be regenerated.
+*   Extend `experiment_end_date` in `resolve_meridian_geox_source` by
+    `interval_days - 1` days so weekly Meridian GeoX `AnalysisResult` inputs
+    cover the full final experiment week during calibration.
 
 ## [2.2.2] - 2026-11-25
 

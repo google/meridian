@@ -15,9 +15,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+import contextlib
 import datetime
+import enum
 import sys
-from typing import TYPE_CHECKING
+import types
+from typing import Any, TYPE_CHECKING
 import unittest
 from unittest import mock
 
@@ -26,6 +29,17 @@ from absl.testing import parameterized
 from meridian import constants
 from meridian.model.calibration import base
 import pandas as pd
+
+
+class _DummyTimeGranularity(enum.Enum):
+  DAILY = 1
+  WEEKLY = 2
+
+
+_DUMMY_GRANULARITY_SPECS = types.MappingProxyType({
+    _DummyTimeGranularity.DAILY: types.SimpleNamespace(interval_days=1),
+    _DummyTimeGranularity.WEEKLY: types.SimpleNamespace(interval_days=7),
+})
 
 if TYPE_CHECKING:
   # pylint: disable=g-import-not-at-top
@@ -51,13 +65,26 @@ else:  # pylint: disable=unreachable
         for k, v in kwargs.items():
           setattr(self, k, v)
 
+    class _DummyAnalysisConfig(DummyContainer):
+      design = None
+
+    class _DummyDesign(DummyContainer):
+      design_config = None
+
+    class _DummyDesignConfig(DummyContainer):
+      time_granularity = None
+
     # pylint: disable=invalid-name
     class GeoxApiModuleSpec:
       Estimate = DummyContainer
       DescriptiveMetrics = DummyContainer
       AnalysisMetrics = DummyContainer
-      AnalysisConfig = DummyContainer
+      AnalysisConfig = _DummyAnalysisConfig
       AnalysisResult = DummyContainer
+      DesignConfig = _DummyDesignConfig
+      Design = _DummyDesign
+      TimeGranularity = _DummyTimeGranularity
+      GRANULARITY_SPECS = _DUMMY_GRANULARITY_SPECS
 
     # pylint: enable=invalid-name
 
@@ -67,8 +94,12 @@ else:  # pylint: disable=unreachable
     mock_api.Estimate = DummyContainer
     mock_api.DescriptiveMetrics = DummyContainer
     mock_api.AnalysisMetrics = DummyContainer
-    mock_api.AnalysisConfig = DummyContainer
+    mock_api.AnalysisConfig = _DummyAnalysisConfig
     mock_api.AnalysisResult = DummyContainer
+    mock_api.DesignConfig = _DummyDesignConfig
+    mock_api.Design = _DummyDesign
+    mock_api.TimeGranularity = _DummyTimeGranularity
+    mock_api.GRANULARITY_SPECS = _DUMMY_GRANULARITY_SPECS
 
     mock_parent = mock.MagicMock()
     mock_parent.api = mock_api
@@ -82,6 +113,34 @@ else:  # pylint: disable=unreachable
 from meridian.model.calibration.adapters import meridian_geox as geox_adapter
 
 # pylint: enable=g-import-not-at-top,g-bad-import-order
+
+
+def _get_time_granularity(granularity_name: str) -> Any:
+  if hasattr(geox_api, "GRANULARITY_SPECS"):
+    return getattr(geox_api.TimeGranularity, granularity_name)
+  return getattr(_DummyTimeGranularity, granularity_name)
+
+
+def _create_design_config(time_granularity: object) -> Any:
+  if hasattr(geox_api.DesignConfig, "time_granularity"):
+    design_config = mock.create_autospec(
+        geox_api.DesignConfig, instance=True, spec_set=True
+    )
+    design_config.time_granularity = time_granularity
+    return design_config
+  return types.SimpleNamespace(time_granularity=time_granularity)
+
+
+def _patch_granularity_specs_if_missing() -> (
+    contextlib.AbstractContextManager[Any]
+):
+  if hasattr(geox_api, "GRANULARITY_SPECS"):
+    return contextlib.nullcontext()
+  return mock.patch.object(
+      geox_adapter,
+      "geox_api",
+      types.SimpleNamespace(GRANULARITY_SPECS=_DUMMY_GRANULARITY_SPECS),
+  )
 
 
 def _create_metrics(
@@ -141,11 +200,13 @@ def _create_metrics(
 
 def _create_analysis_result(
     results: Mapping[str, geox_api.AnalysisMetrics],
+    design: geox_api.Design | None = None,
 ) -> geox_api.AnalysisResult:
   """Creates a mock AnalysisResult object for testing.
 
   Args:
     results: Mapping of cell names to mock `AnalysisMetrics`.
+    design: Optional mock `Design` attached to `analysis_config`.
 
   Returns:
     A mock `meridian_geox.api.AnalysisResult` object.
@@ -159,6 +220,10 @@ def _create_analysis_result(
   type(analysis_config).analysis_end_date = mock.PropertyMock(
       return_value=datetime.datetime(2026, 1, 10)
   )
+  if design is None:
+    design = mock.create_autospec(geox_api.Design, instance=True, spec_set=True)
+    design.design_config = None
+  type(analysis_config).design = mock.PropertyMock(return_value=design)
   return geox_api.AnalysisResult(
       results=dict(results),
       analysis_config=analysis_config,
@@ -300,6 +365,120 @@ class MeridianGeoXAdapterTest(parameterized.TestCase):
           ImportError,
           "GeoX calibration is not available because the 'meridian_geox'"
           " library is not installed.",
+      ):
+        geox_adapter.resolve_meridian_geox_source(
+            result=result,
+            kpi_type=constants.REVENUE,
+            revenue_per_kpi=None,
+        )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="daily",
+          granularity_name="DAILY",
+          expected_end_date=datetime.date(2026, 1, 10),
+      ),
+      dict(
+          testcase_name="weekly",
+          granularity_name="WEEKLY",
+          expected_end_date=datetime.date(2026, 1, 16),
+      ),
+  )
+  def test_resolve_time_granularity_adjusts_experiment_end_date(
+      self,
+      granularity_name: str,
+      expected_end_date: datetime.date,
+  ) -> None:
+    design_config = _create_design_config(
+        _get_time_granularity(granularity_name)
+    )
+    design = mock.create_autospec(geox_api.Design, instance=True, spec_set=True)
+    design.design_config = design_config
+    result = _create_analysis_result({"cell_1": _create_metrics()}, design)
+
+    with _patch_granularity_specs_if_missing():
+      resolved = geox_adapter.resolve_meridian_geox_source(
+          result=result,
+          kpi_type=constants.REVENUE,
+          revenue_per_kpi=None,
+      )
+    self.assertEqual(
+        resolved.experiment_info.experiment_start_date,
+        datetime.date(2026, 1, 1),
+    )
+    self.assertEqual(
+        resolved.experiment_info.experiment_end_date,
+        expected_end_date,
+    )
+
+  def test_resolve_defaults_to_daily_when_design_config_is_none(self) -> None:
+    design = mock.create_autospec(geox_api.Design, instance=True, spec_set=True)
+    design.design_config = None
+    result = _create_analysis_result({"cell_1": _create_metrics()}, design)
+
+    resolved = geox_adapter.resolve_meridian_geox_source(
+        result=result,
+        kpi_type=constants.REVENUE,
+        revenue_per_kpi=None,
+    )
+    self.assertEqual(
+        resolved.experiment_info.experiment_end_date,
+        datetime.date(2026, 1, 10),
+    )
+
+  def test_resolve_defaults_to_daily_when_granularity_specs_missing(
+      self,
+  ) -> None:
+    design_config = _create_design_config(_get_time_granularity("WEEKLY"))
+    design = mock.create_autospec(geox_api.Design, instance=True, spec_set=True)
+    design.design_config = design_config
+    result = _create_analysis_result({"cell_1": _create_metrics()}, design)
+
+    with mock.patch.object(geox_adapter, "geox_api", types.SimpleNamespace()):
+      resolved = geox_adapter.resolve_meridian_geox_source(
+          result=result,
+          kpi_type=constants.REVENUE,
+          revenue_per_kpi=None,
+      )
+    self.assertEqual(
+        resolved.experiment_info.experiment_end_date,
+        datetime.date(2026, 1, 10),
+    )
+
+  def test_resolve_defaults_to_daily_when_design_config_missing_granularity(
+      self,
+  ) -> None:
+    design = mock.create_autospec(geox_api.Design, instance=True, spec_set=True)
+    design.design_config = types.SimpleNamespace()
+    result = _create_analysis_result({"cell_1": _create_metrics()}, design)
+
+    resolved = geox_adapter.resolve_meridian_geox_source(
+        result=result,
+        kpi_type=constants.REVENUE,
+        revenue_per_kpi=None,
+    )
+    self.assertEqual(
+        resolved.experiment_info.experiment_end_date,
+        datetime.date(2026, 1, 10),
+    )
+
+  @parameterized.named_parameters(
+      dict(testcase_name="none_granularity", time_granularity=None),
+      dict(testcase_name="unknown_granularity", time_granularity="MONTHLY"),
+  )
+  def test_resolve_raises_for_unsupported_time_granularity(
+      self,
+      time_granularity: object,
+  ) -> None:
+    design_config = _create_design_config(time_granularity)
+    design = mock.create_autospec(geox_api.Design, instance=True, spec_set=True)
+    design.design_config = design_config
+    result = _create_analysis_result({"cell_1": _create_metrics()}, design)
+
+    with _patch_granularity_specs_if_missing():
+      with self.assertRaisesRegex(
+          geox_adapter.InvalidGeoXResultError,
+          "Unsupported time_granularity",
       ):
         geox_adapter.resolve_meridian_geox_source(
             result=result,
