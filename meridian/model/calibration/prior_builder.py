@@ -319,7 +319,118 @@ def _get_model_duration_days(
   return model_duration_days
 
 
-class CalibrationBuilder:
+class _CalibrationBuilderBase:
+  """Channel and KPI helpers shared by the calibration builders."""
+
+  def __init__(self, data: input_data.InputData) -> None:
+    self._input_data = data
+    self._total_spend_by_channel: dict[str, float] = {}
+
+  @functools.cached_property
+  def _revenue_per_kpi(self) -> float | None:
+    """The mean of `'revenue_per_kpi'`, cached on first access."""
+    if self._input_data.revenue_per_kpi is not None:
+      try:
+        return float(self._input_data.revenue_per_kpi.mean())
+      except (TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+  @functools.cached_property
+  def _valid_channels(self) -> frozenset[str]:
+    """A cached set of all valid paid media and RF channels."""
+    return frozenset(self._input_data.get_all_paid_channels())
+
+  @functools.cached_property
+  def _adstock_channels(self) -> frozenset[str]:
+    """A cached set of all valid adstock-eligible (paid and organic) channels."""
+    return frozenset(self._input_data.get_all_adstock_hill_channels())
+
+  def _validate_channel_name(self, channel_name: str) -> None:
+    """Verifies that the channel name exists in the model's paid channels."""
+    if channel_name not in self._valid_channels:
+      raise ValueError(
+          f"Channel '{channel_name}' not found in the model's paid media or RF"
+          f" channels. Valid channels are: {sorted(self._valid_channels)}"
+      )
+
+  def _validate_kpi_compatibility(
+      self, channel_name: str, experiment_kpi_type: str
+  ) -> None:
+    """Verifies compatibility between model KPI and experiment KPI types."""
+    model_kpi_type = self._input_data.kpi_type
+    has_rev_per_kpi = self._input_data.revenue_per_kpi is not None
+
+    if model_kpi_type == constants.NON_REVENUE and not has_rev_per_kpi:
+      raise ValueError(
+          "Experiment calibration for models where"
+          " the outcome is not in terms of revenue is not supported."
+          " Pass `revenue_per_kpi` in `meridian.data.input_data.InputData`."
+      )
+
+    if (
+        model_kpi_type == constants.REVENUE
+        and experiment_kpi_type == constants.NON_REVENUE
+        and not has_rev_per_kpi
+    ):
+      raise ValueError(
+          f"Channel '{channel_name}': Experiment calibration for models with"
+          " revenue as KPI and experiments with non-revenue KPIs requires"
+          " `revenue_per_kpi` to be passed in"
+          " `meridian.data.input_data.InputData`."
+      )
+
+  def _get_channel_total_spend(self, channel_name: str) -> float:
+    """Returns the total channel spend, cached for efficiency.
+
+    Args:
+      channel_name: Name of the channel.
+
+    Returns:
+      The total spend of the channel.
+
+    Raises:
+      ValueError: If channel_name is not found in the model's media or RF
+        channels, or if the spend data for the channel is not available.
+    """
+    if channel_name in self._total_spend_by_channel:
+      return self._total_spend_by_channel[channel_name]
+
+    media_channels = (
+        list(self._input_data.media_channel.values)
+        if self._input_data.media_channel is not None
+        else []
+    )
+    rf_channels = (
+        list(self._input_data.rf_channel.values)
+        if self._input_data.rf_channel is not None
+        else []
+    )
+    if channel_name in media_channels:
+      spend_data = self._input_data.media_spend
+      dim = constants.MEDIA_CHANNEL
+    elif channel_name in rf_channels:
+      spend_data = self._input_data.rf_spend
+      dim = constants.RF_CHANNEL
+    else:
+      raise ValueError(
+          f"Channel '{channel_name}' not found in the model's media or RF"
+          f" channels. Valid channels are: {sorted(self._valid_channels)}"
+      )
+
+    if spend_data is None:
+      raise ValueError(
+          f"Channel '{channel_name}' spend is required for calibration but is"
+          " not available."
+      )
+
+    total_channel_spend = float(spend_data.sel({dim: channel_name}).sum())
+
+    self._total_spend_by_channel[channel_name] = total_channel_spend
+    return total_channel_spend
+
+
+class CalibrationBuilder(_CalibrationBuilderBase):
   """Builder for collecting incrementality experiment results and building ROI prior distributions.
 
   This builder collects incrementality experiment results for media and reach &
@@ -378,7 +489,7 @@ class CalibrationBuilder:
       ValueError: If `adstock_decay_spec` contains an invalid decay function or
         if `alpha` values are not within the closed interval `[0.0, 1.0]`.
     """
-    self._input_data = data
+    super().__init__(data)
 
     _validate_adstock_decay_spec(adstock_decay_spec, self._adstock_channels)
     _validate_alpha(alpha, self._valid_channels)
@@ -399,7 +510,6 @@ class CalibrationBuilder:
 
     self._registry = registry or base.CalibrationRegistry()
     self._container_by_channel: dict[str, base.CalibrationInput] = {}
-    self._total_spend_by_channel: dict[str, float] = {}
 
   @functools.cached_property
   def _resolved_adstock_decay_specs(self) -> Mapping[str, str]:
@@ -436,26 +546,6 @@ class CalibrationBuilder:
         for channel, prior in self._custom_prior.items()
         if channel in self._valid_channels
     }
-
-  @functools.cached_property
-  def _revenue_per_kpi(self) -> float | None:
-    """The mean of `'revenue_per_kpi'`, cached on first access."""
-    if self._input_data.revenue_per_kpi is not None:
-      try:
-        return float(self._input_data.revenue_per_kpi.mean())
-      except (TypeError, ValueError, AttributeError):
-        pass
-    return None
-
-  @functools.cached_property
-  def _valid_channels(self) -> frozenset[str]:
-    """A cached set of all valid paid media and RF channels."""
-    return frozenset(self._input_data.get_all_paid_channels())
-
-  @functools.cached_property
-  def _adstock_channels(self) -> frozenset[str]:
-    """A cached set of all valid adstock-eligible (paid and organic) channels."""
-    return frozenset(self._input_data.get_all_adstock_hill_channels())
 
   def with_meridian_geox_experiment_result(
       self,
@@ -844,40 +934,6 @@ class CalibrationBuilder:
 
     return base.CalibratedPriors(roi_m=roi_m, roi_rf=roi_rf)
 
-  def _validate_channel_name(self, channel_name: str) -> None:
-    """Verifies that the channel name exists in the model's paid channels."""
-    if channel_name not in self._valid_channels:
-      raise ValueError(
-          f"Channel '{channel_name}' not found in the model's paid media or RF"
-          f" channels. Valid channels are: {sorted(self._valid_channels)}"
-      )
-
-  def _validate_kpi_compatibility(
-      self, channel_name: str, experiment_kpi_type: str
-  ) -> None:
-    """Verifies compatibility between model KPI and experiment KPI types."""
-    model_kpi_type = self._input_data.kpi_type
-    has_rev_per_kpi = self._input_data.revenue_per_kpi is not None
-
-    if model_kpi_type == constants.NON_REVENUE and not has_rev_per_kpi:
-      raise ValueError(
-          "Experiment calibration for models where"
-          " the outcome is not in terms of revenue is not supported."
-          " Pass `revenue_per_kpi` in `meridian.data.input_data.InputData`."
-      )
-
-    if (
-        model_kpi_type == constants.REVENUE
-        and experiment_kpi_type == constants.NON_REVENUE
-        and not has_rev_per_kpi
-    ):
-      raise ValueError(
-          f"Channel '{channel_name}': Experiment calibration for models with"
-          " revenue as KPI and experiments with non-revenue KPIs requires"
-          " `revenue_per_kpi` to be passed in"
-          " `meridian.data.input_data.InputData`."
-      )
-
   def _get_or_create_channel_container(
       self, channel_name: str
   ) -> base.CalibrationInput:
@@ -895,55 +951,6 @@ class CalibrationBuilder:
       self._container_by_channel[channel_name] = container
       self._registry.add_input(container)
     return self._container_by_channel[channel_name]
-
-  def _get_channel_total_spend(self, channel_name: str) -> float:
-    """Returns the total channel spend, cached for efficiency.
-
-    Args:
-      channel_name: Name of the channel.
-
-    Returns:
-      The total spend of the channel.
-
-    Raises:
-      ValueError: If channel_name is not found in the model's media or RF
-        channels, or if the spend data for the channel is not available.
-    """
-    if channel_name in self._total_spend_by_channel:
-      return self._total_spend_by_channel[channel_name]
-
-    media_channels = (
-        list(self._input_data.media_channel.values)
-        if self._input_data.media_channel is not None
-        else []
-    )
-    rf_channels = (
-        list(self._input_data.rf_channel.values)
-        if self._input_data.rf_channel is not None
-        else []
-    )
-    if channel_name in media_channels:
-      spend_data = self._input_data.media_spend
-      dim = constants.MEDIA_CHANNEL
-    elif channel_name in rf_channels:
-      spend_data = self._input_data.rf_spend
-      dim = constants.RF_CHANNEL
-    else:
-      raise ValueError(
-          f"Channel '{channel_name}' not found in the model's media or RF"
-          f" channels. Valid channels are: {sorted(self._valid_channels)}"
-      )
-
-    if spend_data is None:
-      raise ValueError(
-          f"Channel '{channel_name}' spend is required for calibration but is"
-          " not available."
-      )
-
-    total_channel_spend = float(spend_data.sel({dim: channel_name}).sum())
-
-    self._total_spend_by_channel[channel_name] = total_channel_spend
-    return total_channel_spend
 
   def _get_baseline_prior(
       self, channel_name: str
