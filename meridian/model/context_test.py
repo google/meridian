@@ -35,6 +35,7 @@ from meridian.model import knots as knots_module
 from meridian.model import model_test_data
 from meridian.model import prior_distribution
 from meridian.model import spec
+from meridian.model.calibration import base as calibration_base
 import numpy as np
 import xarray as xr
 
@@ -4750,6 +4751,102 @@ class ChangepointsTest(
     )
     self.assertEqual(ignored_warnings, [expected])
     self.assertEmpty(infos)
+
+  def _calibration_warnings(self, model_spec: spec.ModelSpec) -> list[str]:
+    """Builds a model and returns its warnings about unused calibrations."""
+    with warnings.catch_warnings(record=True) as caught:
+      warnings.simplefilter("always")
+      self._context(model_spec)
+    return [
+        str(w.message)
+        for w in caught
+        if str(w.message).startswith("The calibrated prior")
+    ]
+
+  def test_calibrated_prior_ignored_by_calibrated_channel_warns(self):
+    # `ch_1` and `ch_2` are calibrated. Only `ch_1` has a changepoint, so only
+    # it doesn't use the calibrated ROI prior.
+    calibration_warnings = self._calibration_warnings(
+        _ModelSpecWithChangepoints(
+            prior=prior_distribution.PriorDistribution(
+                roi_m=calibration_base.CalibratedDistribution(
+                    distributions=_log_normal_prior(),
+                    is_calibrated=[False, True, True],
+                )
+            ),
+            changepoints={self.media[1]: [self.dates[10]]},
+            changepoint_media_prior_type="mroi",
+        )
+    )
+    self.assertEqual(
+        calibration_warnings,
+        [
+            "The calibrated prior `roi_m` is not used for the calibrated"
+            " channels ['ch_1'], because `changepoint_media_prior_type` is"
+            ' "mroi". Their calibration has no effect on the model. To use'
+            ' it, set `changepoint_media_prior_type` to "roi".'
+        ],
+    )
+
+  def test_calibrated_rf_prior_ignored_without_changepoints_warns(self):
+    # Both RF channels are calibrated. `rf_ch_1` has no changepoint, so it has a
+    # contribution prior and doesn't use the calibrated ROI prior.
+    calibration_warnings = self._calibration_warnings(
+        _ModelSpecWithChangepoints(
+            prior=prior_distribution.PriorDistribution(
+                roi_rf=calibration_base.CalibratedDistribution(
+                    distributions=_log_normal_prior(),
+                    is_calibrated=[True, True],
+                )
+            ),
+            changepoints={self.rf[0]: [self.dates[10]]},
+            rf_prior_type="contribution",
+            changepoint_rf_prior_type="roi",
+        )
+    )
+    self.assertEqual(
+        calibration_warnings,
+        [
+            "The calibrated prior `roi_rf` is not used for the calibrated"
+            " channels ['rf_ch_1'], because `rf_prior_type` is"
+            ' "contribution". Their calibration has no effect on the model. To'
+            ' use it, set `rf_prior_type` to "roi".'
+        ],
+    )
+
+  def test_calibrated_prior_ignored_by_uncalibrated_channel_does_not_warn(self):
+    # `ch_1` doesn't use the calibrated ROI prior, but it isn't calibrated.
+    calibration_warnings = self._calibration_warnings(
+        _ModelSpecWithChangepoints(
+            prior=prior_distribution.PriorDistribution(
+                roi_m=calibration_base.CalibratedDistribution(
+                    distributions=_log_normal_prior(),
+                    is_calibrated=[True, False, True],
+                )
+            ),
+            changepoints={self.media[1]: [self.dates[10]]},
+            changepoint_media_prior_type="mroi",
+        )
+    )
+    self.assertEmpty(calibration_warnings)
+
+  def test_calibrated_prior_of_wrong_length_does_not_warn(self):
+    # The calibrated ROI prior has 2 channels, but there are 3 media channels.
+    model_spec = _ModelSpecWithChangepoints(
+        prior=prior_distribution.PriorDistribution(
+            roi_m=calibration_base.CalibratedDistribution(
+                distributions=_log_normal_prior(),
+                is_calibrated=[True, True],
+            )
+        ),
+        changepoints={self.media[1]: [self.dates[10]]},
+        changepoint_media_prior_type="mroi",
+    )
+    # Building the model doesn't fail on the mismatched lengths.
+    self.assertEmpty(self._calibration_warnings(model_spec))
+    # The wrong length is reported when the priors are broadcast.
+    with self.assertRaisesRegex(ValueError, "Custom priors length"):
+      _ = self._context(model_spec).prior_broadcast
 
   def test_non_revenue_default_mroi_prior_of_channels_with_changepoints(self):
     data = self.input_data_non_revenue_no_revenue_per_kpi

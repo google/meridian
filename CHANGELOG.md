@@ -58,6 +58,11 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 *   Extend `experiment_end_date` in `resolve_meridian_geox_source` by
     `interval_days - 1` days so weekly Meridian GeoX `AnalysisResult` inputs
     cover the full final experiment week during calibration.
+*   Fix `ModelReviewer` reporting a paid media or reach and frequency channel as
+    calibrated when the model doesn't use the channel's calibrated ROI prior,
+    because the channel's prior type isn't `'roi'` (for example, a calibrated
+    `roi_m` prior with `media_prior_type='mroi'`). Such a channel is no longer
+    reported as calibrated or shown in the calibration overview.
 
 ## [2.2.2] - 2026-11-25
 

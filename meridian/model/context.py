@@ -34,6 +34,7 @@ from meridian.model import media
 from meridian.model import prior_distribution
 from meridian.model import spec
 from meridian.model import transformers
+from meridian.model.calibration import base as calibration_base
 import numpy as np
 
 __all__ = [
@@ -1991,7 +1992,8 @@ class ModelContext:
     A custom prior that no channel of its type uses gets a warning. With
     changepoints, a custom prior that some channels of its type use and others
     don't gets an info message instead, which names the channels that don't use
-    it.
+    it. If the prior is calibrated for any of those channels, it also gets a
+    warning.
     """
     default_distribution = prior_distribution.PriorDistribution()
     for ignored_priors_dict, is_rf in (
@@ -2028,14 +2030,18 @@ class ModelContext:
       # with changepoints, or only those without.
       for prior, setting_names in ignoring_settings.items():
         if len(setting_names) < len(prior_types):
-          self._log_partly_ignored_prior(
+          self._report_partly_ignored_prior(
               is_rf, prior, setting_names[0], prior_types[setting_names[0]]
           )
 
-  def _log_partly_ignored_prior(
+  def _report_partly_ignored_prior(
       self, is_rf: bool, prior: str, prior_type_name: str, prior_type: str
   ):
-    """Logs which channels don't use a custom prior that other channels use.
+    """Reports which channels don't use a custom prior that other channels use.
+
+    The channels are named in an info message. If the prior is calibrated for
+    any of them, a warning names those channels, because their calibration has
+    no effect on the model.
 
     Args:
       is_rf: Whether the channels are the RF channels rather than the paid media
@@ -2066,6 +2072,36 @@ class ModelContext:
         [str(channel) for channel in channels.values[channel_mask]],
         prior_type_name,
         prior_type,
+    )
+    distribution = getattr(self._model_spec.prior, prior)
+    if not isinstance(distribution, calibration_base.CalibratedDistribution):
+      return
+    is_calibrated = np.asarray(distribution.get_calibration_status())
+    # A prior with the wrong number of channels gets an error when the priors
+    # are broadcast.
+    if is_calibrated.shape != channel_mask.shape:
+      return
+    calibrated_channels = [
+        str(channel)
+        for channel in channels.values[channel_mask & is_calibrated]
+    ]
+    if not calibrated_channels:
+      return
+    parameters = (
+        constants.RF_TREATMENT_PARAMETERS
+        if is_rf
+        else constants.MEDIA_TREATMENT_PARAMETERS
+    )
+    prior_type_of_prior = next(
+        treatment_prior_type
+        for treatment_prior_type, parameter in parameters.items()
+        if parameter == prior
+    )
+    warnings.warn(
+        f"The calibrated prior `{prior}` is not used for the calibrated"
+        f" channels {calibrated_channels}, because `{prior_type_name}` is"
+        f' "{prior_type}". Their calibration has no effect on the model. To'
+        f' use it, set `{prior_type_name}` to "{prior_type_of_prior}".'
     )
 
   def _validate_mroi_priors_non_revenue(self):
