@@ -1617,3 +1617,6 @@ class PosteriorMCMCSampler:
     )
 
     return az.concat(infdata_posterior, infdata_trace, infdata_sample_stats)  # pyrefly: ignore[no-matching-overload]
+
+
+_BENCH_NOOP = 1
