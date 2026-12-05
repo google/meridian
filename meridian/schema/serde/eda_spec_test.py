@@ -221,5 +221,8 @@ class EDASpecSerdeTest(parameterized.TestCase):
       serde_missing_key.deserialize(serialized, force_deserialization=True)
 
 
+_BENCH_NOOP = 1
+
+
 if __name__ == "__main__":
   absltest.main()
