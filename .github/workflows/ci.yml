@@ -72,10 +72,13 @@ jobs:
           semver_prefix: proto-v
           current_version: ${{ steps.get_proto_version.outputs.value}}
 
-  # Each test group runs in its own job, on its own runner. TensorFlow memory
-  # builds up over a pytest run, so running the whole suite in one process ran
-  # out of memory or time on the TensorFlow jobs. There's no `max-parallel`, so
-  # all the jobs run at once.
+  # Each test group runs in its own job, on its own runner. Splitting into four
+  # balanced groups and running two pytest-xdist workers (`-n 2 --dist worksteal`)
+  # per 4-vCPU / 16 GB runner keeps each worker to ~1/8 of the test suite (well
+  # within RAM limits for both TensorFlow and JAX XLA compilations) while cutting
+  # wall-clock runtime and total runner-minutes. Single-threaded BLAS/XLA/TF
+  # pools and bounded glibc arenas prevent thread oversubscription and allocator
+  # bloat. There's no `max-parallel`, so all the jobs run at once.
   pytest-group:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -85,15 +88,18 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
         meridian-backend: ["tensorflow", "jax"]
-        # `analysis` has the slowest tests, so it's a group of its own. The
-        # other tests together take about as long.
+        # Four balanced test groups (~25% of suite runtime each).
         test-group:
-          - name: analysis
-            args: meridian/analysis
+          - name: analyzer
+            args: meridian/analysis/analyzer_test.py
+          - name: analysis-other
+            args: meridian/analysis --ignore=meridian/analysis/analyzer_test.py
+          - name: model-core
+            args: meridian/model/posterior_sampler_test.py meridian/model/prior_sampler_test.py meridian/model/model_test.py
           # Keep the `--ignore`s in sync with the groups above, so that every
           # test runs exactly once.
           - name: other
-            args: . --ignore=meridian/analysis
+            args: . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.python-version }}-${{ matrix.meridian-backend }}-${{ matrix.test-group.name }}
       cancel-in-progress: true
@@ -107,9 +113,16 @@ jobs:
           python_version: ${{ matrix.python-version }}
       - name: Run core tests
         if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
-        run: pytest -vv ${{ matrix.test-group.args }}
+        run: pytest -vv -n 2 --dist worksteal ${{ matrix.test-group.args }}
         env:
           MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          MALLOC_ARENA_MAX: "2"
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          TF_NUM_INTRAOP_THREADS: "1"
+          TF_NUM_INTEROP_THREADS: "1"
+          XLA_FLAGS: "--xla_cpu_multi_thread_eigen=false"
 
   # One job for each Python version and backend, with the names that Copybara
   # waits for (see `github_actions` in `copy.bara.sky`). Each runs after all the
