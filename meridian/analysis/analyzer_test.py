@@ -6246,6 +6246,272 @@ class AnalyzerTest(backend_test_utils.MeridianTestCase):
     self.assertEqual(shapes, expected_shapes)
 
 
+def _prior_draws_as_posterior(mmm: model.Meridian) -> model.Meridian:
+  """Gives `mmm` two chains of prior draws as its posterior draws.
+
+  The draws of a parameter are NaN or constant for the same values in prior and
+  in posterior sampling, so R-hat is NaN for the same values as after MCMC
+  sampling.
+
+  Args:
+    mmm: A model without prior or posterior draws.
+
+  Returns:
+    The same model, with prior and posterior draws.
+  """
+  chains = []
+  for seed in (0, 1):
+    mmm.sample_prior(n_draws=10, seed=seed)
+    chains.append(mmm.inference_data[constants.PRIOR].copy())
+  posterior = xr.concat(chains, dim=constants.CHAIN).assign_coords(
+      {constants.CHAIN: [0, 1]}
+  )
+  mmm.inference_data.add_groups(posterior=posterior)
+  return mmm
+
+
+class RhatSummaryNanRhatTest(backend_test_utils.MeridianTestCase):
+  """Tests `Analyzer.rhat_summary` when some R-hat values are NaN."""
+
+  _N_GEOS = 3
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls.input_data = data_test_utils.sample_input_data_revenue(
+        n_geos=cls._N_GEOS,
+        n_times=12,
+        n_media_times=14,
+        n_controls=1,
+        n_media_channels=3,
+        n_rf_channels=2,
+        seed=0,
+    )
+    mmm = model.Meridian(input_data=cls.input_data, model_spec=spec.ModelSpec())
+    # The tests that use this analyzer replace its R-hat values, so it needs no
+    # draws.
+    cls.analyzer_obj = analyzer.Analyzer(
+        model_context=mmm.model_context, inference_data=az.InferenceData()
+    )
+
+  def _summary_row(self, param: str, rhat: Any) -> Any:
+    """Returns the summary row of `param` when its R-hat values are `rhat`."""
+    with mock.patch.object(
+        analyzer.Analyzer,
+        "get_rhat",
+        autospec=True,
+        return_value={
+            param: backend.to_tensor(rhat, dtype=backend.float_dtype)
+        },
+    ):
+      summary = self.analyzer_obj.rhat_summary()
+    self.assertEqual(summary[constants.PARAM].tolist(), [param])
+    return summary.iloc[0]
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="vector",
+          param=constants.TAU_G,
+          rhat=[np.nan, 1.5, 1.0],
+          n_params=2,
+          avg_r_hat=1.25,
+          max_r_hat=1.5,
+          percent_bad_r_hat=0.5,
+          row_idx=[1],
+          col_idx=[],
+      ),
+      dict(
+          testcase_name="matrix",
+          param=constants.BETA_GM,
+          rhat=[[np.nan, 1.3, 1.0], [1.0, np.nan, 1.0], [1.7, 1.0, 1.0]],
+          n_params=7,
+          avg_r_hat=8.0 / 7,
+          max_r_hat=1.7,
+          percent_bad_r_hat=2 / 7,
+          row_idx=[0, 2],
+          col_idx=[1, 0],
+      ),
+      dict(
+          testcase_name="scalar",
+          param=constants.SIGMA,
+          rhat=1.3,
+          n_params=1,
+          avg_r_hat=1.3,
+          max_r_hat=1.3,
+          percent_bad_r_hat=1.0,
+          row_idx=[],
+          col_idx=[],
+      ),
+      dict(
+          testcase_name="without_nan",
+          param=constants.ALPHA_M,
+          rhat=[1.0, 1.3, 1.0],
+          n_params=3,
+          avg_r_hat=1.1,
+          max_r_hat=1.3,
+          percent_bad_r_hat=1 / 3,
+          row_idx=[1],
+          col_idx=[],
+      ),
+  )
+  def test_rhat_summary_leaves_out_nan_r_hat_values(
+      self,
+      param: str,
+      rhat: Any,
+      n_params: int,
+      avg_r_hat: float,
+      max_r_hat: float,
+      percent_bad_r_hat: float,
+      row_idx: Sequence[int],
+      col_idx: Sequence[int],
+  ):
+    row = self._summary_row(param, rhat)
+
+    self.assertEqual(row[constants.N_PARAMS], n_params)
+    self.assertAlmostEqual(row[constants.AVG_R_HAT], avg_r_hat, places=5)
+    self.assertAlmostEqual(row[constants.MAX_R_HAT], max_r_hat, places=5)
+    self.assertAlmostEqual(
+        row[constants.PERCENT_BAD_R_HAT], percent_bad_r_hat, places=5
+    )
+    self.assertSequenceEqual(list(row[constants.ROW_IDX_BAD_R_HAT]), row_idx)
+    self.assertSequenceEqual(list(row[constants.COL_IDX_BAD_R_HAT]), col_idx)
+
+  @parameterized.named_parameters(
+      ("vector", constants.ALPHA_M, [np.nan, np.nan, np.nan]),
+      ("scalar", constants.SIGMA, np.nan),
+  )
+  def test_rhat_summary_with_only_nan_r_hat_values(self, param: str, rhat: Any):
+    with warnings.catch_warnings():
+      # NumPy warns about the mean and the maximum of only NaN values.
+      warnings.simplefilter("error", RuntimeWarning)
+      row = self._summary_row(param, rhat)
+
+    self.assertEqual(row[constants.N_PARAMS], 0)
+    self.assertTrue(np.isnan(row[constants.AVG_R_HAT]))
+    self.assertTrue(np.isnan(row[constants.MAX_R_HAT]))
+    self.assertTrue(np.isnan(row[constants.PERCENT_BAD_R_HAT]))
+    self.assertEmpty(row[constants.ROW_IDX_BAD_R_HAT])
+    self.assertEmpty(row[constants.COL_IDX_BAD_R_HAT])
+
+  def test_rhat_summary_leaves_out_channels_without_hill_saturation(self):
+    assert self.input_data.media_channel is not None
+    channel = str(self.input_data.media_channel.values[0])
+    mmm = _prior_draws_as_posterior(
+        model.Meridian(
+            input_data=self.input_data,
+            model_spec=spec.ModelSpec(saturation_spec={channel: "none"}),
+        )
+    )
+    analyzer_obj = analyzer.Analyzer(
+        model_context=mmm.model_context, inference_data=mmm.inference_data
+    )
+    rhat = dict(analyzer_obj.get_rhat())
+    np.testing.assert_array_equal(
+        np.isnan(np.asarray(rhat[constants.EC_M])), [True, False, False]
+    )
+    rhat[constants.EC_M] = backend.to_tensor(
+        [np.nan, 1.5, 1.0], dtype=backend.float_dtype
+    )
+
+    with mock.patch.object(
+        analyzer.Analyzer, "get_rhat", autospec=True, return_value=rhat
+    ):
+      summary = analyzer_obj.rhat_summary().set_index(constants.PARAM)
+
+    row = summary.loc[constants.EC_M]
+    self.assertEqual(row[constants.N_PARAMS], 2)
+    self.assertAlmostEqual(row[constants.PERCENT_BAD_R_HAT], 0.5)
+
+  @parameterized.named_parameters(
+      ("first_geo", 0, [1, 2]), ("second_geo", 1, [0, 2])
+  )
+  def test_rhat_summary_leaves_out_the_baseline_geo_of_tau_g(
+      self, baseline_geo: int, other_geos: Sequence[int]
+  ):
+    mmm = _prior_draws_as_posterior(
+        model.Meridian(
+            input_data=self.input_data,
+            model_spec=spec.ModelSpec(baseline_geo=baseline_geo),
+        )
+    )
+    analyzer_obj = analyzer.Analyzer(
+        model_context=mmm.model_context, inference_data=mmm.inference_data
+    )
+    # `tau_g` is 0 for the baseline geo in every draw, so its R-hat is NaN.
+    self.assertEqual(
+        np.flatnonzero(
+            np.isnan(np.asarray(analyzer_obj.get_rhat()[constants.TAU_G]))
+        ).tolist(),
+        [baseline_geo],
+    )
+
+    # Every R-hat value that isn't NaN is greater than a threshold of 0.
+    summary = analyzer_obj.rhat_summary(bad_rhat_threshold=0.0).set_index(
+        constants.PARAM
+    )
+
+    row = summary.loc[constants.TAU_G]
+    self.assertEqual(row[constants.N_PARAMS], self._N_GEOS - 1)
+    self.assertAlmostEqual(row[constants.PERCENT_BAD_R_HAT], 1.0)
+    self.assertSequenceEqual(
+        list(row[constants.ROW_IDX_BAD_R_HAT]), other_geos
+    )
+
+  def test_rhat_summary_leaves_out_channels_with_another_prior_type(self):
+    assert self.input_data.media_channel is not None
+    assert self.input_data.rf_channel is not None
+    media_channels = self.input_data.media_channel.values.tolist()
+    rf_channels = self.input_data.rf_channel.values.tolist()
+    dates = self.input_data.time.values.tolist()
+    # The first two media channels and the first RF channel have a changepoint
+    # and an mROI prior. The other channels keep the default ROI prior.
+    mmm = _prior_draws_as_posterior(
+        model.Meridian(
+            input_data=self.input_data,
+            model_spec=spec._ModelSpecWithChangepoints(  # pylint: disable=protected-access
+                # Each channel gets its own date, since the model warns about
+                # changepoints that two channels share.
+                changepoints={
+                    media_channels[0]: [dates[4]],
+                    media_channels[1]: [dates[6]],
+                    rf_channels[0]: [dates[8]],
+                },
+                knots=1,
+                changepoint_media_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI,
+                changepoint_rf_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI,
+            ),
+        )
+    )
+    analyzer_obj = analyzer.Analyzer(
+        model_context=mmm.model_context, inference_data=mmm.inference_data
+    )
+    # The channels whose prior type doesn't use a parameter have only NaN draws
+    # of it, so their R-hat is NaN.
+    np.testing.assert_array_equal(
+        np.isnan(np.asarray(analyzer_obj.get_rhat()[constants.ROI_M])),
+        [True, True, False],
+    )
+
+    # Every R-hat value that isn't NaN is greater than a threshold of 0.
+    summary = analyzer_obj.rhat_summary(bad_rhat_threshold=0.0).set_index(
+        constants.PARAM
+    )
+
+    for param, channels in (
+        (constants.ROI_M, [2]),
+        (constants.MROI_M, [0, 1]),
+        (constants.ROI_RF, [1]),
+        (constants.MROI_RF, [0]),
+    ):
+      with self.subTest(param):
+        row = summary.loc[param]
+        self.assertEqual(row[constants.N_PARAMS], len(channels))
+        self.assertAlmostEqual(row[constants.PERCENT_BAD_R_HAT], 1.0)
+        self.assertSequenceEqual(
+            list(row[constants.ROW_IDX_BAD_R_HAT]), channels
+        )
+
+
 class AnalyzerNotFittedTest(absltest.TestCase):
 
   def test_rhat_summary_media_and_rf_pre_fitting_raises_exception(self):

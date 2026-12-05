@@ -23,6 +23,11 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Fix `Analyzer.rhat_summary()` counting R-hat values that are not defined
+    (NaN), such as `tau_g` of the baseline geo or `ec_m` of a channel without
+    Hill saturation, in `n_params` and in `percent_bad_r_hat`. A parameter
+    without any defined R-hat value now has an `n_params` of 0 and a NaN
+    `percent_bad_r_hat`.
 *   `WeeklyOptimizationGrid.create` accepts `max_budget_percent_decrease=1`.
     A non-positive `multiplier_step` now raises a `ValueError`.
 *   `WeeklyOptimizationGrid.create` now builds the spend multiplier grid from

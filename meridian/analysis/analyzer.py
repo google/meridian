@@ -4275,15 +4275,24 @@ class Analyzer:
     Returns:
       A DataFrame with the following columns:
 
-      *   `n_params`: The number of respective parameters in the model.
+      *   `n_params`: The number of R-hat values of the respective parameter,
+          leaving out the values that are not defined (see below).
       *   `avg_r_hat`: The average R-hat value for the respective parameter.
       *   `max_r_hat`: The maximum R-hat value for the respective parameter.
-      *   `percent_bad_r_hat`: The percentage of R-hat values for the respective
-          parameter that are greater than `bad_rhat_threshold`.
+      *   `percent_bad_r_hat`: The percentage of the `n_params` R-hat values of
+          the respective parameter that are greater than `bad_rhat_threshold`.
       *   `row_idx_bad_r_hat`: The row indices of the R-hat values that are
           greater than `bad_rhat_threshold`.
       *   `col_idx_bad_r_hat`: The column indices of the R-hat values that are
           greater than `bad_rhat_threshold`.
+
+      R-hat is not defined (NaN) for values the model doesn't estimate (such as
+      `tau_g` of the baseline geo, or `ec_m` of a channel without Hill
+      saturation), or when it can't be computed from the draws (for example,
+      single-chain fits or degenerate/non-finite draws). All NaN R-hat values
+      are left out of every column. A parameter without any defined R-hat value
+      has an `n_params` of 0, and its `avg_r_hat`, `max_r_hat` and
+      `percent_bad_r_hat` are NaN.
 
     Raises:
       NotFittedModelError: If `self.sample_posterior()` is not called before
@@ -4316,14 +4325,27 @@ class Analyzer:
       else:
         raise ValueError(f"Unexpected dimension for parameter {param}.")
 
+      # R-hat is NaN where it isn't defined: for a value that is fixed, such as
+      # `tau_g` of the baseline geo, for a Hill parameter of a channel without
+      # Hill saturation, and for a treatment parameter of a channel whose prior
+      # type doesn't use it. It is also NaN when it can't be computed from the
+      # draws, as in a single-chain fit. All NaN values are left out.
+      values = np.asarray(rhat[param])
+      defined_values = values[~np.isnan(values)]
+      n_defined = defined_values.size
+      n_bad = np.count_nonzero(values > bad_rhat_threshold)
       rhat_summary.append(
           pd.Series({
               constants.PARAM: param,
-              constants.N_PARAMS: np.prod(rhat[param].shape),
-              constants.AVG_R_HAT: np.nanmean(rhat[param]),
-              constants.MAX_R_HAT: np.nanmax(rhat[param]),
-              constants.PERCENT_BAD_R_HAT: np.nanmean(
-                  rhat[param] > bad_rhat_threshold
+              constants.N_PARAMS: n_defined,
+              constants.AVG_R_HAT: (
+                  defined_values.mean() if n_defined else np.nan
+              ),
+              constants.MAX_R_HAT: (
+                  defined_values.max() if n_defined else np.nan
+              ),
+              constants.PERCENT_BAD_R_HAT: (
+                  n_bad / n_defined if n_defined else np.nan
               ),
               constants.ROW_IDX_BAD_R_HAT: row_idx,
               constants.COL_IDX_BAD_R_HAT: col_idx,
