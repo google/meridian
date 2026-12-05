@@ -16,11 +16,27 @@ runs:
     - uses: actions/setup-python@v6
       with:
         python-version: ${{ inputs.python_version }}
-        cache: pip
-        cache-dependency-path: '**/pyproject.toml'
-    - shell: bash
+    - id: cache-key
+      shell: bash
+      env:
+        EXTRAS: ${{ inputs.extras }}
       run: |
-        pip install -e proto --config-settings editable_mode=strict
-        pip install -e .${{ inputs.extras }} --config-settings editable_mode=strict
-        pip freeze
+        extras_hash=$(printf '%s' "${EXTRAS}" | sha256sum | cut -c1-12)
+        echo "extras-hash=${extras_hash}" >> "${GITHUB_OUTPUT}"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/uv-cache
+        key: uv-${{ runner.os }}-py${{ inputs.python_version }}-${{ steps.cache-key.outputs.extras-hash }}-${{ hashFiles('**/pyproject.toml') }}
+        restore-keys: |
+          uv-${{ runner.os }}-py${{ inputs.python_version }}-${{ steps.cache-key.outputs.extras-hash }}-
+    - shell: bash
+      env:
+        EXTRAS: ${{ inputs.extras }}
+        UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+      run: |
+        python -m pip install -q "uv==0.13.13"
+        uv pip install --python "$(which python)" \
+          --config-setting editable_mode=strict \
+          -e proto -e ".${EXTRAS}"
+        uv pip freeze --python "$(which python)"
 
