@@ -72,32 +72,36 @@ jobs:
           semver_prefix: proto-v
           current_version: ${{ steps.get_proto_version.outputs.value}}
 
-  # Each test group runs in its own job, on its own runner. TensorFlow memory
-  # builds up over a pytest run, so running the whole suite in one process ran
-  # out of memory or time on the TensorFlow jobs. There's no `max-parallel`, so
-  # all the jobs run at once.
+  # Temporary benchmark: each job runs one test group several times on the same
+  # runner, once per settings variant, so variants are compared on the same
+  # machine. Not for merge.
   pytest-group:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 110
     strategy:
-      # Let the other groups finish when one fails, to show which groups pass.
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11"]
         meridian-backend: ["tensorflow", "jax"]
-        # `analysis` has the slowest tests, so it's a group of its own. The
-        # other tests together take about as long.
         test-group:
-          - name: analysis
-            args: meridian/analysis
-          # Keep the `--ignore`s in sync with the groups above, so that every
-          # test runs exactly once.
+          - name: analyzer
+            args: meridian/analysis/analyzer_test.py
+          - name: analysis-other
+            args: meridian/analysis --ignore=meridian/analysis/analyzer_test.py
+          - name: model-core
+            args: meridian/model/posterior_sampler_test.py meridian/model/prior_sampler_test.py meridian/model/model_test.py
           - name: other
-            args: . --ignore=meridian/analysis
+            args: . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py
+        variant-set:
+          - name: a
+            variants: none full threads-all malloc-arena dist-default single-process
+          - name: b
+            variants: none omp openblas mkl tf-intraop tf-interop xla-eigen
+        order: ["forward", "reverse"]
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.python-version }}-${{ matrix.meridian-backend }}-${{ matrix.test-group.name }}
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.python-version }}-${{ matrix.meridian-backend }}-${{ matrix.test-group.name }}-${{ matrix.variant-set.name }}-${{ matrix.order }}
       cancel-in-progress: true
-    name: pytest group (python-${{ matrix.python-version }}, backend-${{ matrix.meridian-backend }}, ${{ matrix.test-group.name }})
+    name: pytest group (python-${{ matrix.python-version }}, backend-${{ matrix.meridian-backend }}, ${{ matrix.test-group.name }}, set-${{ matrix.variant-set.name }}, ${{ matrix.order }})
     steps:
       - uses: actions/checkout@v6
         if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
@@ -105,11 +109,76 @@ jobs:
         if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
         with:
           python_version: ${{ matrix.python-version }}
-      - name: Run core tests
+      - name: Hold altair below 6.4
         if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
-        run: pytest -vv ${{ matrix.test-group.args }}
+        shell: bash
+        run: python -m pip install -q "altair<6.4"
+      - name: Run core tests
+        id: tests
+        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
+        shell: bash
         env:
           MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          VARIANTS: ${{ matrix.variant-set.variants }}
+          ORDER: ${{ matrix.order }}
+          TEST_ARGS: ${{ matrix.test-group.args }}
+        run: |
+          set_variant() {
+            xdist="-n 2 --dist worksteal"
+            vars=""
+            case "$1" in
+              none) ;;
+              full) vars="MALLOC_ARENA_MAX=2 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 XLA_FLAGS=--xla_cpu_multi_thread_eigen=false" ;;
+              threads-all) vars="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 XLA_FLAGS=--xla_cpu_multi_thread_eigen=false" ;;
+              malloc-arena) vars="MALLOC_ARENA_MAX=2" ;;
+              omp) vars="OMP_NUM_THREADS=1" ;;
+              openblas) vars="OPENBLAS_NUM_THREADS=1" ;;
+              mkl) vars="MKL_NUM_THREADS=1" ;;
+              tf-intraop) vars="TF_NUM_INTRAOP_THREADS=1" ;;
+              tf-interop) vars="TF_NUM_INTEROP_THREADS=1" ;;
+              xla-eigen) vars="XLA_FLAGS=--xla_cpu_multi_thread_eigen=false" ;;
+              dist-default) xdist="-n 2" ;;
+              single-process) xdist="" ;;
+            esac
+          }
+          order="$VARIANTS"
+          if [ "$ORDER" = "reverse" ]; then
+            order=$(echo $VARIANTS | tr ' ' '\n' | tac | tr '\n' ' ')
+          fi
+          cpu=$(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo | tr -cd 'A-Za-z0-9 ' | tr -s ' ' '_')
+          total_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+          # Warm up imports and the file cache so the first variant is not penalised.
+          pytest --collect-only -q $TEST_ARGS > /dev/null 2>&1 || true
+          results=""
+          overall=0
+          for v in $order; do
+            set_variant "$v"
+            : > "$RUNNER_TEMP/mem.txt"
+            ( while true; do awk '/MemAvailable/ {print $2}' /proc/meminfo; sleep 2; done ) >> "$RUNNER_TEMP/mem.txt" &
+            sampler=$!
+            start=$(date +%s)
+            set +e
+            ( for kv in $vars; do export "$kv"; done; pytest -q $xdist $TEST_ARGS ) > "$RUNNER_TEMP/out_$v.txt" 2>&1
+            rc=$?
+            set -e
+            secs=$(( $(date +%s) - start ))
+            kill "$sampler" 2>/dev/null || true
+            wait "$sampler" 2>/dev/null || true
+            min_kb=$(awk 'NR==1 || $1 < m {m = $1} END {print m}' "$RUNNER_TEMP/mem.txt")
+            peak_mb=$(( (total_kb - min_kb) / 1024 ))
+            echo "== $v: secs=$secs peak_mb=$peak_mb rc=$rc"
+            tail -n 15 "$RUNNER_TEMP/out_$v.txt"
+            results="$results$v:$secs:$peak_mb:$rc,"
+            if [ "$rc" -ne 0 ]; then overall=1; fi
+          done
+          echo "results=$results" >> "$GITHUB_OUTPUT"
+          echo "cpu=$cpu" >> "$GITHUB_OUTPUT"
+          echo "::notice title=bench::cpu=$cpu $results"
+          exit $overall
+      - name: bench cpu=${{ steps.tests.outputs.cpu }} ${{ steps.tests.outputs.results }}
+        if: ${{ always() }}
+        shell: bash
+        run: "true"
 
   # One job for each Python version and backend, with the names that Copybara
   # waits for (see `github_actions` in `copy.bara.sky`). Each runs after all the
