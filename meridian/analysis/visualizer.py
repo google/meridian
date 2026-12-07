@@ -17,6 +17,7 @@
 from collections.abc import Sequence
 import functools
 import itertools
+import json
 from typing import Generator, Mapping
 import warnings
 import altair as alt
@@ -48,13 +49,33 @@ alt.data_transformers.disable_max_rows()
 # Field name for the zero-contribution legend entry in the bump chart.
 _ZERO_CONTRIBUTION_LEGEND_FIELD = 'zero_contribution_legend'
 
-# Time axis labels of the zoomable model fit plot. A tick on the first day of a
-# month keeps its year and month label. Any other day is only a tick once the
-# plot is zoomed in to a short time range, where it is labeled with its month
-# and day.
-_MODEL_FIT_ZOOM_TIME_LABEL_EXPR = (
+_ZOOM_TIME_LABEL_EXPR = (
     "date(datum.value) === 1 ? datum.label : timeFormat(datum.value, '%b %d')"
 )
+
+# Fields that the channel contribution area chart computes to stack the positive
+# and the negative contributions separately.
+_POSITIVE_OUTCOME_FIELD = 'positive_outcome'
+_POSITIVE_STACK_FIELDS = ('positive_stack_start', 'positive_stack_end')
+_NEGATIVE_OUTCOME_FIELD = 'negative_outcome'
+_NEGATIVE_STACK_FIELDS = ('negative_stack_start', 'negative_stack_end')
+_STACK_ORDER_FIELD = 'sort_channel'
+
+# Legend layout of the channel contribution area chart.
+_LEGEND_LABEL_LIMIT = 200
+_LEGEND_CHARACTER_WIDTH = 8
+_LEGEND_SYMBOL_AND_GAP_WIDTH = 30
+
+
+def _legend_columns(labels: Sequence[str]) -> int:
+  """Returns how many legend entries fit side by side under an area chart."""
+  label_width = min(
+      max(len(label) for label in labels) * _LEGEND_CHARACTER_WIDTH,
+      _LEGEND_LABEL_LIMIT,
+  )
+  return c.VEGALITE_FACET_EXTRA_LARGE_WIDTH // (
+      label_width + _LEGEND_SYMBOL_AND_GAP_WIDTH
+  )
 
 
 def _get_channels_to_exclude(
@@ -609,9 +630,7 @@ class ModelFit:
                 tickCount=8,
                 domainColor=c.GREY_300,
                 labelExpr=(
-                    _MODEL_FIT_ZOOM_TIME_LABEL_EXPR
-                    if enable_zoom
-                    else alt.Undefined
+                    _ZOOM_TIME_LABEL_EXPR if enable_zoom else alt.Undefined
                 ),
             ),
         ),
@@ -1942,16 +1961,38 @@ class MediaSummary:
     self._non_media_baseline_values = non_media_baseline_values
 
   def plot_channel_contribution_area_chart(
-      self, time_granularity: str = c.QUARTERLY
-  ) -> alt.Chart:
-    """Plots a stacked area chart of the contribution share per channel by time.
+      self,
+      time_granularity: str = c.QUARTERLY,
+      *,
+      enable_zoom: bool = True,
+      enable_variable_filter: bool = True,
+  ) -> alt.LayerChart:
+    """Plots a stacked area chart of the contribution per channel by time.
+
+    Positive contributions are stacked upward from zero and negative
+    contributions are stacked downward from zero. The outcome axis fits the
+    plotted contributions.
+
+    The legend is below the plot and wraps onto several rows, so that it is not
+    wider than the plot.
+
+    By default, the plot is interactive. Drag to pan and scroll to zoom along
+    the time axis, and double-click to reset the view. Click a legend entry to
+    hide that variable, and click it again to show it. The variables that remain
+    are stacked again and the outcome axis is rescaled to fit them. To look at
+    small contributions next to a large one, such as the baseline, hide the
+    large one.
 
     Args:
       time_granularity: The granularity for the time axis. Options are `weekly`
         or `quarterly`. Defaults to `quarterly`.
+      enable_zoom: If `True`, the plot can be panned and zoomed along the time
+        axis. If `False`, the plot has a fixed time axis.
+      enable_variable_filter: If `True`, clicking a legend entry hides or shows
+        that variable. If `False`, the legend is not interactive.
 
     Returns:
-      An Altair plot showing the contribution share per channel by time.
+      An Altair plot showing the contribution per channel by time.
 
     Raises:
       ValueError: If time_granularity is not one of the allowed constants.
@@ -1961,9 +2002,8 @@ class MediaSummary:
           f'time_granularity must be one of {c.TIME_GRANULARITIES}'
       )
 
-    x_axis_format = (
-        c.DATE_FORMAT if time_granularity == c.WEEKLY else c.QUARTER_FORMAT
-    )
+    is_quarterly = time_granularity == c.QUARTERLY
+    x_axis_format = c.QUARTER_FORMAT if is_quarterly else c.DATE_FORMAT
 
     outcome_df = self.contribution_metrics(
         include_non_paid=True, aggregate_times=False
@@ -1972,32 +2012,108 @@ class MediaSummary:
 
     # Ensure proper ordering for the stacked area chart. Baseline should be at
     # the bottom. Separate the *stacking* order from the *legend* order.
-    stack_order = sorted([
+    channels = sorted(
         channel
         for channel in outcome_df[c.CHANNEL].unique()
         if channel != c.BASELINE
-    ]) + [c.BASELINE]
+    )
+    stack_order = channels + [c.BASELINE]
+    legend_order = [c.BASELINE] + channels
 
-    legend_order = [c.BASELINE] + sorted([
-        channel
-        for channel in outcome_df[c.CHANNEL].unique()
-        if channel != c.BASELINE
-    ])
+    def outcome_encoding(field: str) -> alt.Y:
+      return alt.Y(
+          f'{field}:Q',
+          title=(c.KPI.upper() if self._use_kpi else c.REVENUE.title()),
+          axis=alt.Axis(
+              ticks=False,
+              domain=False,
+              tickCount=5,
+              labelPadding=c.PADDING_10,
+              labelExpr=formatter.compact_number_expr(
+                  currency=self._currency if not self._use_kpi else ''
+              ),
+              **formatter.Y_AXIS_TITLE_CONFIG,  # pyrefly: ignore[bad-argument-type]
+          ),
+      )
 
-    # Get the minimum incremental outcome for baseline across all time periods
-    # as the lower bound for the stacked area chart.
-    min_y = (
-        outcome_df[outcome_df[c.CHANNEL] == c.BASELINE]
-        .groupby(c.TIME)[c.INCREMENTAL_OUTCOME]
-        .min()
-        .min()
+    # A stacked area that changes sign between two time periods would be drawn
+    # across the areas stacked on the other side of zero. To avoid that, the
+    # positive and the negative part of each contribution are stacked
+    # separately, and each has its own layer.
+    positive_stack_start, positive_stack_end = _POSITIVE_STACK_FIELDS
+    negative_stack_start, negative_stack_end = _NEGATIVE_STACK_FIELDS
+    positive_areas = (
+        alt.Chart()
+        .mark_area()
+        .encode(
+            y=outcome_encoding(positive_stack_end),
+            y2=alt.Y2(positive_stack_start),
+        )
+    )
+    negative_areas = (
+        alt.Chart()
+        .mark_area()
+        .encode(
+            y=outcome_encoding(negative_stack_end),
+            y2=alt.Y2(negative_stack_start),
+        )
     )
 
-    plot = (
-        alt.Chart(outcome_df, width=c.VEGALITE_FACET_EXTRA_LARGE_WIDTH)
-        .mark_area()
-        .transform_calculate(
-            sort_channel=f'indexof({stack_order}, datum.channel)'
+    variable_filter = None
+    if enable_variable_filter:
+      # Every variable starts out selected, so the first click on a legend entry
+      # removes that variable from the selection, which hides it, and the next
+      # click adds it back. A double-click resets the zoom, and must not reset
+      # this selection.
+      variable_filter = alt.selection_point(
+          fields=[c.CHANNEL],
+          bind='legend',
+          toggle='true',
+          clear=False,
+          value=[{c.CHANNEL: variable} for variable in legend_order],
+      )
+      positive_areas = positive_areas.add_params(variable_filter)
+    if enable_zoom:
+      # Binding an interval selection to the time scale pans the plot on drag
+      # and zooms it on scroll. The outcome scale is left out on purpose: a
+      # zoomed outcome axis would cut off the stacked areas, and it would no
+      # longer be rescaled when a variable is hidden or shown.
+      positive_areas = positive_areas.add_params(
+          alt.selection_interval(
+              bind='scales', encodings=['x'], clear='dblclick'
+          )
+      )
+
+    plot = alt.layer(
+        positive_areas,
+        negative_areas,
+        data=outcome_df,
+        width=c.VEGALITE_FACET_EXTRA_LARGE_WIDTH,
+    ).transform_calculate(**{
+        _STACK_ORDER_FIELD: (
+            f'indexof({json.dumps(stack_order)}, datum.{c.CHANNEL})'
+        )
+    })
+    if variable_filter is not None:
+      # Filtering before stacking makes the remaining variables stack again.
+      plot = plot.transform_filter(variable_filter)
+    stack_sort = [alt.SortField(_STACK_ORDER_FIELD, order='descending')]
+    return (
+        plot.transform_calculate(**{
+            _POSITIVE_OUTCOME_FIELD: f'max(datum.{c.INCREMENTAL_OUTCOME}, 0)',
+            _NEGATIVE_OUTCOME_FIELD: f'min(datum.{c.INCREMENTAL_OUTCOME}, 0)',
+        })
+        .transform_stack(
+            as_=list(_POSITIVE_STACK_FIELDS),
+            stack=_POSITIVE_OUTCOME_FIELD,
+            groupby=[c.TIME],
+            sort=stack_sort,
+        )
+        .transform_stack(
+            as_=list(_NEGATIVE_STACK_FIELDS),
+            stack=_NEGATIVE_OUTCOME_FIELD,
+            groupby=[c.TIME],
+            sort=stack_sort,
         )
         .encode(
             x=alt.X(
@@ -2008,26 +2124,18 @@ class MediaSummary:
                     grid=False,
                     tickCount=8,
                     domainColor=c.GREY_300,
-                ),
-            ),
-            y=alt.Y(
-                f'{c.INCREMENTAL_OUTCOME}:Q',
-                title=(c.KPI.upper() if self._use_kpi else c.REVENUE.title()),
-                axis=alt.Axis(
-                    ticks=False,
-                    domain=False,
-                    tickCount=5,
-                    labelPadding=c.PADDING_10,
-                    labelExpr=formatter.compact_number_expr(
-                        currency=self._currency if not self._use_kpi else ''
+                    labelExpr=(
+                        _ZOOM_TIME_LABEL_EXPR
+                        if enable_zoom and is_quarterly
+                        else alt.Undefined
                     ),
-                    **formatter.Y_AXIS_TITLE_CONFIG,  # pyrefly: ignore[bad-argument-type]
                 ),
-                scale=alt.Scale(domainMin=min_y, clamp=True),
             ),
             color=alt.Color(
                 f'{c.CHANNEL}:N',
                 legend=alt.Legend(
+                    columns=_legend_columns(legend_order),
+                    labelLimit=_LEGEND_LABEL_LIMIT,
                     labelFontSize=c.AXIS_FONT_SIZE,
                     labelFont=c.FONT_ROBOTO,
                     title=None,
@@ -2041,7 +2149,6 @@ class MediaSummary:
                 c.CHANNEL,
                 alt.Tooltip(f'{c.INCREMENTAL_OUTCOME}:Q', format=',.2f'),
             ],
-            order=alt.Order('sort_channel:N', sort='descending'),
         )
         .properties(
             title=formatter.custom_title_params(
@@ -2051,7 +2158,6 @@ class MediaSummary:
         .configure_axis(titlePadding=c.PADDING_10, **formatter.TEXT_CONFIG)
         .configure_view(strokeOpacity=0)
     )
-    return plot
 
   def plot_channel_contribution_bump_chart(
       self, time_granularity: str = c.QUARTERLY

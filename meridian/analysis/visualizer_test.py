@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import typing
 from typing import Any
 import warnings
 
@@ -2570,7 +2571,7 @@ class MediaSummaryTest(parameterized.TestCase):
       mock_all_metrics.return_value = summary_metrics
       plot = self.media_summary_revenue.plot_channel_contribution_area_chart()
 
-    df = plot.data
+    df = typing.cast(pd.DataFrame, plot.data)
     self.assertEqual(
         list(df.columns),
         [c.TIME, c.CHANNEL, c.INCREMENTAL_OUTCOME, c.PCT_OF_CONTRIBUTION],
@@ -2595,14 +2596,48 @@ class MediaSummaryTest(parameterized.TestCase):
       mock_all_metrics.return_value = summary_metrics
       plot = self.media_summary_revenue.plot_channel_contribution_area_chart()
 
+    self.assertIsInstance(plot, alt.LayerChart)
+    self.assertLen(plot.layer, 2)
+    positive_areas, negative_areas = plot.layer
+    self.assertEqual(positive_areas.mark, "area")
+    self.assertEqual(
+        positive_areas.encoding.y.shorthand, "positive_stack_end:Q"
+    )
+    self.assertEqual(
+        positive_areas.encoding.y2.shorthand, "positive_stack_start"
+    )
+    self.assertEqual(positive_areas.encoding.y["title"], "Revenue")
+    self.assertFalse(positive_areas.encoding.y["axis"]["ticks"])
+    self.assertFalse(positive_areas.encoding.y["axis"]["domain"])
+    self.assertEqual(negative_areas.mark, "area")
+    self.assertEqual(
+        negative_areas.encoding.y.shorthand, "negative_stack_end:Q"
+    )
+    self.assertEqual(
+        negative_areas.encoding.y2.shorthand, "negative_stack_start"
+    )
+    self.assertEqual(negative_areas.encoding.y["title"], "Revenue")
+
     encoding = plot.encoding
-    self.assertEqual(encoding.y.shorthand, f"{c.INCREMENTAL_OUTCOME}:Q")
-    self.assertEqual(encoding.y["title"], "Revenue")
     self.assertEqual(encoding.color.shorthand, f"{c.CHANNEL}:N")
     self.assertIsNone(encoding.color["legend"]["title"])
-    self.assertIsNotNone(encoding.order)
-    self.assertEqual(encoding.order["sort"], "descending")
     self.assertIsNotNone(encoding.tooltip)
+
+  def test_plot_channel_contribution_area_chart_is_valid_vega_lite(self):
+    summary_metrics = test_utils.generate_all_summary_metrics(
+        aggregate_times=False
+    )
+    with mock.patch.object(
+        visualizer.MediaSummary, "get_all_summary_metrics"
+    ) as mock_all_metrics:
+      mock_all_metrics.return_value = summary_metrics
+      plot = self.media_summary_revenue.plot_channel_contribution_area_chart()
+
+    # Altair validates the chart against the Vega-Lite schema here.
+    chart_spec = plot.to_dict()
+
+    self.assertLen(chart_spec["layer"], 2)
+    self.assertLen(chart_spec["params"], 2)
 
   def test_plot_channel_contribution_area_chart_encoding_x_axis_quarterly(self):
     summary_metrics = test_utils.generate_all_summary_metrics(
@@ -2622,6 +2657,12 @@ class MediaSummaryTest(parameterized.TestCase):
     self.assertFalse(encoding.x["axis"]["grid"])
     self.assertEqual(encoding.x["axis"]["tickCount"], 8)
     self.assertEqual(encoding.x["axis"]["domainColor"], c.GREY_300)
+    # Days that are not the first of a month are only ticks when zoomed in.
+    self.assertEqual(
+        encoding.x["axis"]["labelExpr"],
+        "date(datum.value) === 1 ? datum.label : timeFormat(datum.value, '%b"
+        " %d')",
+    )
 
     self.assertIsInstance(encoding.tooltip, list)
     self.assertLen(encoding.tooltip, 3)
@@ -2648,6 +2689,7 @@ class MediaSummaryTest(parameterized.TestCase):
     self.assertFalse(encoding.x["axis"]["grid"])
     self.assertEqual(encoding.x["axis"]["tickCount"], 8)
     self.assertEqual(encoding.x["axis"]["domainColor"], c.GREY_300)
+    self.assertIs(encoding.x["axis"]["labelExpr"], alt.Undefined)
 
     self.assertIsInstance(encoding.tooltip, list)
     self.assertLen(encoding.tooltip, 3)
@@ -2668,16 +2710,18 @@ class MediaSummaryTest(parameterized.TestCase):
       plot_revenue = (
           self.media_summary_revenue.plot_channel_contribution_area_chart()
       )
-    self.assertEqual(plot_kpi.encoding.y["title"], "KPI")
-    self.assertEqual(plot_revenue.encoding.y["title"], "Revenue")
-    self.assertEqual(
-        plot_kpi.encoding.y["axis"]["labelExpr"],
-        formatter.compact_number_expr(currency=""),
-    )
-    self.assertEqual(
-        plot_revenue.encoding.y["axis"]["labelExpr"],
-        formatter.compact_number_expr(currency="$"),
-    )
+    for layer in plot_kpi.layer:
+      self.assertEqual(layer.encoding.y["title"], "KPI")
+      self.assertEqual(
+          layer.encoding.y["axis"]["labelExpr"],
+          formatter.compact_number_expr(currency=""),
+      )
+    for layer in plot_revenue.layer:
+      self.assertEqual(layer.encoding.y["title"], "Revenue")
+      self.assertEqual(
+          layer.encoding.y["axis"]["labelExpr"],
+          formatter.compact_number_expr(currency="$"),
+      )
 
   def test_media_summary_plot_channel_contribution_area_chart_with_currency_code(
       self,
@@ -2698,74 +2742,259 @@ class MediaSummaryTest(parameterized.TestCase):
             self.media_summary_revenue._meridian, use_kpi=False
         )
         plot = media_summary_eur.plot_channel_contribution_area_chart()
-        self.assertEqual(
-            plot.encoding.y["axis"]["labelExpr"],
-            formatter.compact_number_expr(currency="€"),
-        )
+        for layer in plot.layer:
+          self.assertEqual(
+              layer.encoding.y["axis"]["labelExpr"],
+              formatter.compact_number_expr(currency="€"),
+          )
 
-  def test_media_summary_plot_channel_contribution_area_chart_baseline_min(
-      self,
-  ):
-    summary_metrics = xr.Dataset(
+  def _contribution_summary_metrics_by_time(self) -> xr.Dataset:
+    """Returns summary metrics by time with a total outcome of 1000 per time."""
+    return xr.Dataset(
         data_vars={
             c.INCREMENTAL_OUTCOME: (
                 [c.TIME, c.CHANNEL, c.METRIC, c.DISTRIBUTION],
                 np.array([
-                    [[[500]], [[2000]], [[1500]], [[400]]],
-                    [[[600]], [[1800]], [[1200]], [[360]]],
-                    [[[400]], [[2200]], [[1600]], [[-1]]],
+                    [[[100.0]], [[50.0]], [[150.0]]],
+                    [[[200.0]], [[50.0]], [[250.0]]],
+                    [[[300.0]], [[100.0]], [[400.0]]],
                 ]),
             ),
             c.PCT_OF_CONTRIBUTION: (
                 [c.TIME, c.CHANNEL, c.METRIC, c.DISTRIBUTION],
                 np.array([
-                    [[[5]], [[20]], [[15]], [[10]]],
-                    [[[6]], [[18]], [[12]], [[9]]],
-                    [[[4]], [[22]], [[16]], [[1]]],
+                    [[[10.0]], [[5.0]], [[15.0]]],
+                    [[[20.0]], [[5.0]], [[25.0]]],
+                    [[[30.0]], [[10.0]], [[40.0]]],
                 ]),
             ),
             c.EFFECTIVENESS: (
                 [c.TIME, c.CHANNEL, c.METRIC, c.DISTRIBUTION],
-                np.zeros(shape=(3, 4, 1, 1)),
+                np.zeros(shape=(3, 3, 1, 1)),
             ),
         },
         coords={
             c.TIME: ["2023-01-01", "2023-01-08", "2023-01-15"],
-            c.CHANNEL: ["1", "2", "3", c.ALL_CHANNELS],
+            c.CHANNEL: ["ch_0", "ch_1", c.ALL_CHANNELS],
             c.METRIC: [c.MEAN],
             c.DISTRIBUTION: [c.POSTERIOR],
         },
         attrs={c.CONFIDENCE_LEVEL: c.DEFAULT_CONFIDENCE_LEVEL},
     )
 
+  def test_plot_channel_contribution_area_chart_y_axis_minimum_is_not_fixed(
+      self,
+  ):
+    self.enter_context(
+        mock.patch.object(
+            visualizer.MediaSummary,
+            "get_all_summary_metrics",
+            return_value=self._contribution_summary_metrics_by_time(),
+        )
+    )
+
+    plot = self.media_summary_revenue.plot_channel_contribution_area_chart()
+
+    for layer in plot.layer:
+      self.assertIs(layer.encoding.y["scale"], alt.Undefined)
+
+  def test_plot_channel_contribution_area_chart_stacks_signs_separately(self):
+    self.enter_context(
+        mock.patch.object(
+            visualizer.MediaSummary,
+            "get_all_summary_metrics",
+            return_value=self._contribution_summary_metrics_by_time(),
+        )
+    )
+
+    plot = self.media_summary_revenue.plot_channel_contribution_area_chart(
+        enable_variable_filter=False
+    )
+
+    stack_sort = [{"field": "sort_channel", "order": "descending"}]
+    self.assertEqual(
+        [transform.to_dict() for transform in plot.transform],
+        [
+            {
+                "calculate": (
+                    'indexof(["ch_0", "ch_1", "baseline"], datum.channel)'
+                ),
+                "as": "sort_channel",
+            },
+            {
+                "calculate": "max(datum.incremental_outcome, 0)",
+                "as": "positive_outcome",
+            },
+            {
+                "calculate": "min(datum.incremental_outcome, 0)",
+                "as": "negative_outcome",
+            },
+            {
+                "stack": "positive_outcome",
+                "groupby": [c.TIME],
+                "sort": stack_sort,
+                "as": ["positive_stack_start", "positive_stack_end"],
+            },
+            {
+                "stack": "negative_outcome",
+                "groupby": [c.TIME],
+                "sort": stack_sort,
+                "as": ["negative_stack_start", "negative_stack_end"],
+            },
+        ],
+    )
+
+  def test_plot_channel_contribution_area_chart_legend_wraps_into_columns(self):
+    # The longest names have 15 characters, such as `organic_media_0`.
+    summary_metrics = test_utils.generate_all_summary_metrics(
+        aggregate_times=False
+    )
     with mock.patch.object(
         visualizer.MediaSummary,
         "get_all_summary_metrics",
         return_value=summary_metrics,
-    ) as _:
+    ):
       plot = self.media_summary_revenue.plot_channel_contribution_area_chart()
 
-    # Calculate the expected minimum y-value by finding the minimum baseline
-    # outcome across all time periods.
-    total_media_criteria = {
-        c.DISTRIBUTION: c.POSTERIOR,
-        c.METRIC: c.MEAN,
-        c.CHANNEL: c.ALL_CHANNELS,
-        c.TIME: summary_metrics.time,
-    }
-    total_media_outcome = summary_metrics[c.INCREMENTAL_OUTCOME].sel(
-        total_media_criteria
-    )
-    total_media_pct = (
-        summary_metrics[c.PCT_OF_CONTRIBUTION].sel(total_media_criteria) / 100
-    )
-    total_outcome = total_media_outcome / total_media_pct
-    baseline_pct = 1 - total_media_pct
-    baseline_outcome = total_outcome * baseline_pct
-    expected_min_y = baseline_outcome.min()
+    legend = plot.encoding.color["legend"]
+    self.assertEqual(legend["orient"], "bottom")
+    # 15 characters of 8 pixels, plus 30 pixels, fit 4 times in 700 pixels.
+    self.assertEqual(legend["columns"], 4)
+    self.assertEqual(legend["labelLimit"], 200)
 
-    self.assertEqual(plot.encoding.y["scale"]["domainMin"], expected_min_y)
-    self.assertTrue(plot.encoding.y["scale"]["clamp"])
+  def test_plot_channel_contribution_area_chart_legend_columns_long_name(self):
+    summary_metrics = self._contribution_summary_metrics_by_time()
+    summary_metrics = summary_metrics.assign_coords({
+        c.CHANNEL: [
+            "ch_0",
+            "a_channel_name_of_more_than_30_characters",
+            c.ALL_CHANNELS,
+        ]
+    })
+    with mock.patch.object(
+        visualizer.MediaSummary,
+        "get_all_summary_metrics",
+        return_value=summary_metrics,
+    ):
+      plot = self.media_summary_revenue.plot_channel_contribution_area_chart()
+
+    # A label is cut off at 200 pixels, so three entries always fit.
+    self.assertEqual(plot.encoding.color["legend"]["columns"], 3)
+
+  def _area_chart_params(self, **kwargs) -> dict[str, list[dict[str, Any]]]:
+    """Returns the area chart's parameters by the type of their selection."""
+    self.enter_context(
+        mock.patch.object(
+            visualizer.MediaSummary,
+            "get_all_summary_metrics",
+            return_value=self._contribution_summary_metrics_by_time(),
+        )
+    )
+    plot = self.media_summary_revenue.plot_channel_contribution_area_chart(
+        **kwargs
+    )
+    chart_spec = plot.to_dict()
+    params = {"interval": [], "point": [], "filter": []}
+    for param in chart_spec.get("params", []):
+      params[param["select"]["type"]].append(param)
+    params["filter"] = [
+        transform
+        for transform in chart_spec["transform"]
+        if "filter" in transform
+    ]
+    return params
+
+  def test_plot_channel_contribution_area_chart_zoom(self):
+    params = self._area_chart_params()
+
+    self.assertLen(params["interval"], 1)
+    zoom = params["interval"][0]
+    self.assertEqual(zoom["bind"], "scales")
+    # Only the time axis is zoomed, so that the outcome axis keeps fitting the
+    # variables that are shown.
+    self.assertEqual(
+        zoom["select"],
+        {"type": "interval", "encodings": ["x"], "clear": "dblclick"},
+    )
+
+  def test_plot_channel_contribution_area_chart_zoom_disabled(self):
+    params = self._area_chart_params(enable_zoom=False)
+
+    self.assertEmpty(params["interval"])
+    self.assertLen(params["point"], 1)
+
+  def test_plot_channel_contribution_area_chart_zoom_disabled_x_axis_labels(
+      self,
+  ):
+    self.enter_context(
+        mock.patch.object(
+            visualizer.MediaSummary,
+            "get_all_summary_metrics",
+            return_value=self._contribution_summary_metrics_by_time(),
+        )
+    )
+
+    plot = self.media_summary_revenue.plot_channel_contribution_area_chart(
+        enable_zoom=False
+    )
+
+    self.assertIs(plot.encoding.x["axis"]["labelExpr"], alt.Undefined)
+
+  def test_plot_channel_contribution_area_chart_variable_filter(self):
+    params = self._area_chart_params()
+
+    self.assertLen(params["point"], 1)
+    variable_filter = params["point"][0]
+    self.assertEqual(variable_filter["bind"], "legend")
+    # A click on a legend entry toggles that variable, and a double-click,
+    # which resets the zoom, does not clear the selection.
+    self.assertEqual(
+        variable_filter["select"],
+        {
+            "type": "point",
+            "fields": [c.CHANNEL],
+            "toggle": "true",
+            "clear": False,
+        },
+    )
+    # Every variable is selected at first, so that a click hides a variable.
+    self.assertEqual(
+        variable_filter["value"],
+        [{c.CHANNEL: c.BASELINE}, {c.CHANNEL: "ch_0"}, {c.CHANNEL: "ch_1"}],
+    )
+    self.assertEqual(
+        params["filter"], [{"filter": {"param": variable_filter["name"]}}]
+    )
+
+  def test_plot_channel_contribution_area_chart_variable_filter_before_stack(
+      self,
+  ):
+    self.enter_context(
+        mock.patch.object(
+            visualizer.MediaSummary,
+            "get_all_summary_metrics",
+            return_value=self._contribution_summary_metrics_by_time(),
+        )
+    )
+
+    plot = self.media_summary_revenue.plot_channel_contribution_area_chart()
+
+    # The variables that are not hidden are stacked again.
+    transforms = [transform.to_dict() for transform in plot.transform]
+    filter_index = next(
+        i for i, transform in enumerate(transforms) if "filter" in transform
+    )
+    first_stack_index = next(
+        i for i, transform in enumerate(transforms) if "stack" in transform
+    )
+    self.assertLess(filter_index, first_stack_index)
+
+  def test_plot_channel_contribution_area_chart_variable_filter_disabled(self):
+    params = self._area_chart_params(enable_variable_filter=False)
+
+    self.assertEmpty(params["point"])
+    self.assertEmpty(params["filter"])
+    self.assertLen(params["interval"], 1)
 
   def test_media_summary_plot_channel_contribution_bump_chart_encoding(self):
     summary_metrics = test_utils.generate_all_summary_metrics(

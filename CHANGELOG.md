@@ -45,6 +45,19 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
     depending on the rounding direction, which could return a zero budget when
     the target ROI is unattainable.
 
+*   `MediaSummary.plot_channel_contribution_area_chart()` is now interactive,
+    and its outcome axis fits the plotted contributions. The Model Results
+    Summary report includes the same changes.
+    *   Outcome axis: the axis no longer starts at the lowest baseline value. It
+        fits the plotted contributions, and negative contributions are stacked
+        below zero.
+    *   Zoom: drag to pan and scroll to zoom along the time axis, and
+        double-click to reset the view. To get a plot with a fixed time axis,
+        pass `enable_zoom=False`.
+    *   Variable filter: click a legend entry to hide that variable or to show
+        it again. To turn this off, pass `enable_variable_filter=False`.
+    *   Legend: the legend wraps onto several rows instead of being wider than
+        the plot.
 *   Fix the `ModelReviewer` convergence check passing models whose convergence
     can't be assessed. When the posterior has fewer than 2 chains or fewer than
     2 draws per chain, the check now returns the new
