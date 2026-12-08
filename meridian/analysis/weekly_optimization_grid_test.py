@@ -1721,6 +1721,96 @@ class WeeklyOptimizationGridTest(parameterized.TestCase):
         atol=0.0,
     )
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='dict_saturation_spec',
+          use_dict_saturation_spec=True,
+          use_dict_adstock_decay_spec=False,
+      ),
+      dict(
+          testcase_name='dict_adstock_decay_spec',
+          use_dict_saturation_spec=False,
+          use_dict_adstock_decay_spec=True,
+      ),
+      dict(
+          testcase_name='dict_saturation_and_adstock_decay_specs',
+          use_dict_saturation_spec=True,
+          use_dict_adstock_decay_spec=True,
+      ),
+  )
+  def test_create_with_per_channel_spec_mappings(
+      self,
+      use_dict_saturation_spec: bool,
+      use_dict_adstock_decay_spec: bool,
+  ):
+    data = self.input_data_media_and_rf
+    assert data.media_channel is not None
+    assert data.rf_channel is not None
+    media_channels = data.media_channel.values.tolist()
+    rf_channels = data.rf_channel.values.tolist()
+
+    saturation_spec: str | dict[str, str] = c.HILL
+    if use_dict_saturation_spec:
+      saturation_spec = {media_channels[0]: c.NONE, rf_channels[0]: c.NONE}
+    adstock_decay_spec: str | dict[str, str] = c.GEOMETRIC_DECAY
+    if use_dict_adstock_decay_spec:
+      adstock_decay_spec = {
+          media_channels[0]: c.BINOMIAL_DECAY,
+          rf_channels[0]: c.BINOMIAL_DECAY,
+      }
+
+    model_context = context.ModelContext(
+        input_data=data,
+        model_spec=spec.ModelSpec(
+            saturation_spec=saturation_spec,
+            adstock_decay_spec=adstock_decay_spec,
+        ),
+    )
+    target_analyzer = analyzer.Analyzer(
+        model_context=model_context,
+        inference_data=self.inference_data_media_and_rf,
+    )
+
+    weekly_grid = weekly_optimization_grid.WeeklyOptimizationGrid.create(
+        target_analyzer,
+        multiplier_step=0.5,
+        use_posterior=True,
+        use_optimal_frequency=False,
+    )
+
+    assert weekly_grid.incremental_outcome is not None
+    assert weekly_grid.rf_incremental_outcome is not None
+
+    expected_outcome = np.asarray(
+        target_analyzer.incremental_outcome(
+            use_posterior=True,
+            aggregate_geos=True,
+            aggregate_times=False,
+            include_non_paid_channels=False,
+        )
+    )
+    expected_mean = np.mean(expected_outcome, axis=(0, 1)).T
+
+    actual_media = weekly_grid.incremental_outcome.sel(
+        {c.SPEND_MULTIPLIER: 1.0}
+    ).values
+    actual_rf = weekly_grid.rf_incremental_outcome.isel(
+        {c.FREQUENCY: 0}
+    ).values
+
+    np.testing.assert_allclose(
+        actual_media,
+        expected_mean[:_N_MEDIA_CHANNELS],
+        rtol=1e-4,
+        atol=1e-4,
+    )
+    np.testing.assert_allclose(
+        actual_rf,
+        expected_mean[_N_MEDIA_CHANNELS:],
+        rtol=1e-4,
+        atol=1e-4,
+    )
+
 
 if __name__ == '__main__':
   absltest.main()

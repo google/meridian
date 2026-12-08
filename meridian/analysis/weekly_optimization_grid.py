@@ -33,6 +33,13 @@ __all__ = [
 ]
 
 
+def _to_hashable_spec(
+    channel_spec: str | Sequence[str],
+) -> str | tuple[str, ...]:
+  """Converts a per-channel spec sequence to a tuple for JAX static args."""
+  return channel_spec if isinstance(channel_spec, str) else tuple(channel_spec)
+
+
 @dataclasses.dataclass(frozen=True)
 class WeeklyOptimizationGrid:
   """Weekly optimization grid information.
@@ -283,8 +290,8 @@ class WeeklyOptimizationGrid:
       ec_m = to_float(inf_data.ec_m)
       slope_m = to_float(inf_data.slope_m)
       beta_gm = to_float(inf_data.beta_gm)
-      decay_m = model_context.adstock_decay_spec.media
-      sat_m = model_context.saturation_spec.media
+      decay_m = _to_hashable_spec(model_context.adstock_decay_spec.media)
+      sat_m = _to_hashable_spec(model_context.saturation_spec.media)
     else:
       media_base_scaled = None
       alpha_m = None
@@ -327,8 +334,8 @@ class WeeklyOptimizationGrid:
       ec_rf = to_float(inf_data.ec_rf)
       slope_rf = to_float(inf_data.slope_rf)
       beta_grf = to_float(inf_data.beta_grf)
-      decay_rf = model_context.adstock_decay_spec.rf
-      sat_rf = model_context.saturation_spec.rf
+      decay_rf = _to_hashable_spec(model_context.adstock_decay_spec.rf)
+      sat_rf = _to_hashable_spec(model_context.saturation_spec.rf)
     else:
       rf_impressions_scaled = None
       freq_grid = None

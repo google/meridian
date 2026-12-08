@@ -23,6 +23,9 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Fix `WeeklyOptimizationGrid.create()` failing on the JAX backend with
+    `TypeError: unhashable type: 'list'` when `ModelSpec.saturation_spec` or
+    `ModelSpec.adstock_decay_spec` is specified as a per-channel mapping.
 *   Fix `Analyzer.rhat_summary()` counting R-hat values that are not defined
     (NaN), such as `tau_g` of the baseline geo or `ec_m` of a channel without
     Hill saturation, in `n_params` and in `percent_bad_r_hat`. A parameter
@@ -44,7 +47,6 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
     the step ROI at the same precision, so the first step is no longer rejected
     depending on the rounding direction, which could return a zero budget when
     the target ROI is unattainable.
-
 *   `MediaSummary.plot_channel_contribution_area_chart()` is now interactive,
     and its outcome axis fits the plotted contributions. The Model Results
     Summary report includes the same changes.
