@@ -72,10 +72,8 @@ jobs:
           semver_prefix: proto-v
           current_version: ${{ steps.get_proto_version.outputs.value}}
 
-  # Each test group runs in its own job, on its own runner. TensorFlow memory
-  # builds up over a pytest run, so running the whole suite in one process ran
-  # out of memory or time on the TensorFlow jobs. There's no `max-parallel`, so
-  # all the jobs run at once.
+  # Run test groups in parallel across runners to keep per-runner memory and
+  # wall time down. Keep `max-parallel` unset so all jobs run at once.
   pytest-group:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -85,15 +83,19 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
         meridian-backend: ["tensorflow", "jax"]
-        # `analysis` has the slowest tests, so it's a group of its own. The
-        # other tests together take about as long.
+        # Split the suite into roughly equal-runtime groups so no single job
+        # dominates wall time.
         test-group:
-          - name: analysis
-            args: meridian/analysis
-          # Keep the `--ignore`s in sync with the groups above, so that every
-          # test runs exactly once.
+          - name: analyzer
+            args: meridian/analysis/analyzer_test.py
+          - name: analysis-other
+            args: meridian/analysis --ignore=meridian/analysis/analyzer_test.py
+          - name: model-core
+            args: meridian/model/posterior_sampler_test.py meridian/model/prior_sampler_test.py meridian/model/model_test.py
+          # Keep `--ignore` flags in sync with the groups above so every test
+          # runs once.
           - name: other
-            args: . --ignore=meridian/analysis
+            args: . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.python-version }}-${{ matrix.meridian-backend }}-${{ matrix.test-group.name }}
       cancel-in-progress: true
