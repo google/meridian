@@ -16,11 +16,13 @@ runs:
     - uses: actions/setup-python@v6
       with:
         python-version: ${{ inputs.python_version }}
-        cache: pip
-        cache-dependency-path: '**/pyproject.toml'
     - shell: bash
+      env:
+        EXTRAS: ${{ inputs.extras }}
       run: |
-        pip install -e proto --config-settings editable_mode=strict
-        pip install -e .${{ inputs.extras }} --config-settings editable_mode=strict
-        pip freeze
+        python -m pip install -q "uv==0.13.13"
+        uv pip install --python "$(which python)" \
+          --config-setting editable_mode=strict \
+          -e proto -e ".${EXTRAS}"
+        uv pip freeze --python "$(which python)"
 
