@@ -23,6 +23,7 @@ import warnings
 from meridian import backend
 from meridian import constants
 from meridian.data import time_coordinates
+from meridian.model import calibration_spec
 from meridian.model import prior_distribution
 from meridian.model.calibration import base as calibration_base
 import numpy as np
@@ -44,142 +45,12 @@ class SaturationType(enum.Enum):
   NONE = "none"
 
 
-@dataclasses.dataclass(frozen=True)
-class DateRange:
-  """A date range `[start_date, end_date]` with both bounds inclusive.
-
-  This matches the convention used throughout Meridian's other date selection
-  APIs -- notably `TimeCoordinates.get_selected_dates` and
-  `expand_selected_time_dims` -- so that the same pair of dates selects the
-  same time periods wherever it is used.
-
-  Either bound may be omitted to leave that side open. An omitted bound is
-  resolved against the input data when the range is compiled, not at
-  construction time, so the same `DateRange` may cover different dates for
-  different datasets:
-
-  - `DateRange(start, None)`: from `start` through the last date in the data.
-  - `DateRange(None, end)`: from the first date in the data through `end`.
-  - `DateRange()`: the entire date range of the data. This is the identity
-    range; specifying it is equivalent to applying no date restriction at all.
-
-  A range whose bounds are equal is valid and selects that single date.
-
-  A bound that is present must name one of the input data's time coordinates
-  exactly; a bound falling between two coordinates is rejected. Because it
-  depends on the data, the check happens when the range is compiled against an
-  `InputData`, not at construction time.
-
-  Note:
-    The `mmm.v1.common.DateInterval` proto that these specs serialize to uses
-    the opposite, *half-open* `[start_date, end_date)` convention. The
-    conversion between the two is performed in the serialization layer, which
-    is the only place the two conventions meet.
-
-  Attributes:
-    start_date: The start date (inclusive). Can be a `datetime.date`,
-      `datetime.datetime`, `np.datetime64`, or an ISO-formatted string
-      ('YYYY-MM-DD'). If None, implies all dates up to `end_date`.
-    end_date: The end date (inclusive). Can be a `datetime.date`,
-      `datetime.datetime`, `np.datetime64`, or an ISO-formatted string
-      ('YYYY-MM-DD'). If None, implies all dates from `start_date` onwards.
-  """
-
-  start_date: time_coordinates.Date | None = None
-  end_date: time_coordinates.Date | None = None
-
-  def __post_init__(self) -> None:
-    start = time_coordinates.normalize_date(self.start_date)
-    end = time_coordinates.normalize_date(self.end_date)
-    if start is not None and end is not None and start > end:
-      raise ValueError(f"`start_date` ({start}) must be <= `end_date` ({end}).")
-    object.__setattr__(self, "start_date", start)
-    object.__setattr__(self, "end_date", end)
-
-  @classmethod
-  def from_date_interval(
-      cls, date_interval: time_coordinates.DateInterval
-  ) -> "DateRange":
-    """Creates a `DateRange` from a `time_coordinates.DateInterval` tuple.
-
-    The tuple is interpreted with both bounds *inclusive*, the convention
-    `TimeCoordinates.get_selected_dates` uses. It is therefore not
-    interchangeable with the half-open `mmm.v1.common.DateInterval` proto of
-    the same name.
-
-    Args:
-      date_interval: An inclusive `(start_date, end_date)` tuple.
-
-    Returns:
-      The equivalent `DateRange`.
-    """
-    return cls(start_date=date_interval[0], end_date=date_interval[1])
-
-  @property
-  def date_interval(self) -> tuple[datetime.date | None, datetime.date | None]:
-    """Returns a normalized, inclusive `(start_date, end_date)` tuple."""
-    return (self.start_date, self.end_date)  # pyrefly: ignore[bad-return]
-
-
-@dataclasses.dataclass(frozen=True)
-class ChannelCalibrationSpec:
-  """Calibration specification for specific media channels.
-
-  Attributes:
-    channels: Sequence of channel names to calibrate.
-    date_ranges: Sequence of `DateRange`s during which calibration applies.
-  """
-
-  channels: Sequence[str]
-  date_ranges: Sequence[DateRange]
-
-  def __post_init__(self) -> None:
-    if isinstance(self.channels, str):
-      raise ValueError(
-          "`channels` must be a sequence of strings, not a single string."
-      )
-    if not self.channels:
-      raise ValueError("`channels` cannot be empty.")
-    if not self.date_ranges:
-      raise ValueError("`date_ranges` cannot be empty.")
-    object.__setattr__(self, "channels", tuple(self.channels))
-    object.__setattr__(self, "date_ranges", tuple(self.date_ranges))
-
-
-@dataclasses.dataclass(frozen=True)
-class CalibrationSpec:
-  """Specifies ROI calibration periods for media channels.
-
-  Can be either:
-  - A sequence of `DateRange` objects applying globally to all channels.
-  - A sequence of `ChannelCalibrationSpec` objects specifying date ranges per
-    channel.
-
-  The two forms are mutually exclusive: a single `CalibrationSpec` cannot mix
-  global and per-channel entries, because the scope of the resulting
-  calibration would be ambiguous.
-
-  Attributes:
-    spec: A sequence of `DateRange` (global) or `ChannelCalibrationSpec`
-      (per-channel).
-  """
-
-  spec: Sequence[DateRange] | Sequence[ChannelCalibrationSpec]
-
-  def __post_init__(self) -> None:
-    if not self.spec:
-      raise ValueError("`spec` cannot be empty.")
-    spec = tuple(self.spec)
-    if not (
-        all(isinstance(s, DateRange) for s in spec)
-        or all(isinstance(s, ChannelCalibrationSpec) for s in spec)
-    ):
-      raise ValueError(
-          "`spec` must be either a sequence of `DateRange` (applying globally"
-          " to all channels) or a sequence of `ChannelCalibrationSpec`"
-          " (per-channel); the two cannot be mixed."
-      )
-    object.__setattr__(self, "spec", spec)
+# Defined in `time_coordinates` and `calibration_spec`, which `context` and
+# `calibration` can import without importing this module; re-exported here as
+# part of the public API.
+DateRange = time_coordinates.DateRange
+ChannelCalibrationSpec = calibration_spec.ChannelCalibrationSpec
+CalibrationSpec = calibration_spec.CalibrationSpec
 
 
 @dataclasses.dataclass(frozen=True)
