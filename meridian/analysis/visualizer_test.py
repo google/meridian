@@ -438,7 +438,7 @@ class ModelDiagnosticsTest(parameterized.TestCase):
     plot = self.model_diagnostics.plot_rhat_boxplot()
     boxplot_encoding = plot.layer[0].encoding
     line_encoding = plot.layer[1].encoding
-    self.assertEqual(line_encoding.y.datum, 1)
+    self.assertEqual(line_encoding.to_dict()["y"]["datum"], 1)
     self.assertEqual(boxplot_encoding.x.shorthand, c.PARAMETER)
     self.assertEqual(boxplot_encoding.y.shorthand, c.RHAT)
     self.assertEqual(boxplot_encoding.x["axis"]["labelAngle"], -45)
@@ -4080,3 +4080,4 @@ class MediaEffectsInitTest(parameterized.TestCase):
 
 if __name__ == "__main__":
   absltest.main()
+# bench_repeat: r3_S1
