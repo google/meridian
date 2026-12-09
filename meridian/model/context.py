@@ -27,7 +27,9 @@ from meridian import backend
 from meridian import constants
 from meridian.data import input_data as data
 from meridian.data import time_coordinates as tc
+from meridian.data import validator
 from meridian.model import adstock_hill
+from meridian.model import calibration_spec
 from meridian.model import changepoints
 from meridian.model import knots
 from meridian.model import media
@@ -251,103 +253,6 @@ def _get_decay(decay_spec: str | Sequence[str], index: int) -> str:
   return decay_spec[index] if not isinstance(decay_spec, str) else decay_spec
 
 
-def _nearest_coordinates_hint(
-    target: datetime.date, dates: Sequence[datetime.date]
-) -> str:
-  """Describes the time coordinates bracketing `target`, for error messages."""
-  earlier = [date for date in dates if date < target]
-  later = [date for date in dates if date > target]
-  nearest = [str(d) for d in earlier[-1:] + later[:1]]
-  if not nearest:
-    return ""
-  return f" The nearest time coordinates are {' and '.join(nearest)}."
-
-
-def _compile_date_range_mask(
-    date_ranges: Sequence[spec.DateRange],
-    dates: Sequence[datetime.date],
-    *,
-    spec_name: str,
-) -> np.ndarray:
-  """Compiles a sequence of `DateRange`s into a boolean mask over `dates`.
-
-  Each `DateRange` is the closed interval `[start_date, end_date]`, matching
-  the semantics documented on `spec.DateRange`: both bounds are inclusive. An
-  omitted bound leaves that side open, so `DateRange()` selects every date. The
-  union of all the given ranges is taken.
-
-  Note: Every bound that is present must be one of `dates`.
-
-  Args:
-    date_ranges: The date ranges to compile.
-    dates: The date coordinates to compile against, in order.
-    spec_name: The `ModelSpec` attribute being compiled, used in error messages.
-
-  Returns:
-    A boolean array of shape `(len(dates),)`, `True` wherever the date falls
-    inside at least one of `date_ranges`.
-
-  Raises:
-    ValueError: If a bound is not one of `dates`.
-  """
-  known_dates = set(dates)
-  mask = np.zeros(len(dates), dtype=bool)
-  for date_range in date_ranges:
-    # `DateRange.__post_init__` already normalizes these, but the declared
-    # attribute type stays polymorphic (`Date | None`), so normalize again to
-    # compare `date` against `date` rather than against `str`.
-    start = tc.normalize_date(date_range.start_date)
-    end = tc.normalize_date(date_range.end_date)
-    for bound_name, bound in (("start_date", start), ("end_date", end)):
-      if bound is not None and bound not in known_dates:
-        raise ValueError(
-            f"`{spec_name}` has a `DateRange` whose `{bound_name}` ({bound}) is"
-            " not one of the input data's time coordinates. Date range bounds"
-            " must name an exact time coordinate."
-            + _nearest_coordinates_hint(bound, dates)
-        )
-    mask |= np.array(
-        [
-            (start is None or date >= start) and (end is None or date <= end)
-            for date in dates
-        ],
-        dtype=bool,
-    )
-  return mask
-
-
-def _resolve_name_indices(
-    names: Sequence[str],
-    universe: Sequence[str],
-    *,
-    spec_name: str,
-    dim_name: str,
-) -> list[int]:
-  """Resolves coordinate names to their positional indices.
-
-  Args:
-    names: The names to resolve.
-    universe: The ordered coordinate values to resolve against.
-    spec_name: The `ModelSpec` attribute being compiled, used in error messages.
-    dim_name: The input data dimension being resolved against, used in error
-      messages.
-
-  Returns:
-    The index of each name in `universe`, in the order given.
-
-  Raises:
-    ValueError: If any name is absent from `universe`.
-  """
-  index_of = {name: index for index, name in enumerate(universe)}
-  unknown = [name for name in names if name not in index_of]
-  if unknown:
-    raise ValueError(
-        f"`{spec_name}` refers to {dim_name} that are not in the input data:"
-        f" {sorted(unknown)}. Available {dim_name}: {sorted(universe)}."
-    )
-  return [index_of[name] for name in names]
-
-
 def _compile_name_mask(
     names: Sequence[str],
     universe: Sequence[str],
@@ -372,69 +277,11 @@ def _compile_name_mask(
   """
   mask = np.zeros(len(universe), dtype=bool)
   mask[
-      _resolve_name_indices(
+      validator.resolve_name_indices(
           names, universe, spec_name=spec_name, dim_name=dim_name
       )
   ] = True
   return mask
-
-
-def _compile_calibration_spec(
-    calibration: spec.CalibrationSpec,
-    dates: Sequence[datetime.date],
-    channels: Sequence[str],
-    *,
-    spec_name: str,
-    dim_name: str,
-) -> np.ndarray:
-  """Compiles a `CalibrationSpec` into a boolean calibration period array.
-
-  Args:
-    calibration: The declarative calibration specification.
-    dates: The media time coordinates to compile against, in order.
-    channels: The channel coordinates to compile against, in order.
-    spec_name: The `ModelSpec` attribute being compiled, used in error messages.
-    dim_name: The channel dimension being resolved against, used in error
-      messages.
-
-  Returns:
-    A boolean array of shape `(len(dates), len(channels))`.
-
-  Raises:
-    ValueError: If a channel name is absent from `channels`, or a date range
-      bound is not one of `dates`.
-  """
-  entries = calibration.spec
-  n_channels = len(channels)
-
-  # `CalibrationSpec.__post_init__` guarantees the sequence is homogeneous and
-  # non-empty, so the first element determines the scope of the whole spec.
-  # The type checker cannot carry that guarantee across the sequence, hence the
-  # casts.
-  if isinstance(entries[0], spec.DateRange):
-    global_mask = _compile_date_range_mask(
-        cast(Sequence[spec.DateRange], entries), dates, spec_name=spec_name
-    )
-    return np.tile(global_mask[:, np.newaxis], (1, n_channels))
-
-  # Per-channel scope. A channel that no entry mentions is left *unrestricted*
-  # (all `True`), matching the documented meaning of an unset
-  # `roi_calibration_period`: "If `None`, all times are used." Defaulting an
-  # unmentioned channel to all `False` would instead zero out its aggregated
-  # spend, making the denominator of its ROI prior zero.
-  compiled = np.zeros((len(dates), n_channels), dtype=bool)
-  is_mentioned = np.zeros(n_channels, dtype=bool)
-  for entry in cast(Sequence[spec.ChannelCalibrationSpec], entries):
-    mask = _compile_date_range_mask(
-        entry.date_ranges, dates, spec_name=spec_name
-    )
-    for index in _resolve_name_indices(
-        entry.channels, channels, spec_name=spec_name, dim_name=dim_name
-    ):
-      compiled[:, index] |= mask
-      is_mentioned[index] = True
-  compiled[:, ~is_mentioned] = True
-  return compiled
 
 
 def _compile_geo_holdout_specs(
@@ -461,10 +308,10 @@ def _compile_geo_holdout_specs(
   """
   compiled = np.zeros((len(geos), len(dates)), dtype=bool)
   for geo_spec in geo_specs:
-    mask = _compile_date_range_mask(
+    mask = tc.compile_date_range_mask(
         geo_spec.date_ranges, dates, spec_name="holdout"
     )
-    for index in _resolve_name_indices(
+    for index in validator.resolve_name_indices(
         geo_spec.geos, geos, spec_name="holdout", dim_name="geos"
     ):
       compiled[index, :] |= mask
@@ -846,7 +693,7 @@ def _compile_changepoints(
               f" {dates[-1]} (inclusive)."
           )
         else:
-          hint = _nearest_coordinates_hint(date, dates)
+          hint = tc.nearest_coordinates_hint(date, dates)
         raise ValueError(
             f"The changepoint {date} of channel {channel!r} is not one of the"
             " input data's time coordinates."
@@ -1744,7 +1591,7 @@ class ModelContext:
       return self._model_spec.roi_calibration_period
     if self._model_spec.roi_calibration is None:
       return None
-    return _compile_calibration_spec(
+    return calibration_spec.compile_calibration_spec(
         self._model_spec.roi_calibration,
         self._input_data.media_time_coordinates.all_dates,
         self._coordinate_names(self._input_data.media_channel),
@@ -1772,7 +1619,7 @@ class ModelContext:
       return self._model_spec.rf_roi_calibration_period
     if self._model_spec.rf_roi_calibration is None:
       return None
-    return _compile_calibration_spec(
+    return calibration_spec.compile_calibration_spec(
         self._model_spec.rf_roi_calibration,
         self._input_data.media_time_coordinates.all_dates,
         self._coordinate_names(self._input_data.rf_channel),
@@ -1818,7 +1665,7 @@ class ModelContext:
       compiled = _draw_random_holdout(holdout.spec, len(geos), len(dates))
     elif isinstance(holdout.spec[0], spec.DateRange):
       # A global holdout applies the same date mask to every geo.
-      global_mask = _compile_date_range_mask(
+      global_mask = tc.compile_date_range_mask(
           cast(Sequence[spec.DateRange], holdout.spec),
           dates,
           spec_name="holdout",
@@ -1960,7 +1807,7 @@ class ModelContext:
     if not isinstance(values, Mapping):
       return list(values)
     channels = self._coordinate_names(self._input_data.non_media_channel)
-    _resolve_name_indices(
+    validator.resolve_name_indices(
         list(values.keys()),
         channels,
         spec_name="non_media_baseline_values",
