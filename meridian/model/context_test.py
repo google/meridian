@@ -2662,7 +2662,7 @@ class CompiledModelSpecTest(
 
   # --- Invariants the compilation logic depends on ----------------------------
 
-  # `_compile_calibration_spec` and `compiled_holdout_id` decide how to
+  # `compile_calibration_spec` and `compiled_holdout_id` decide how to
   # interpret an entire sequence by inspecting only its first element. That is
   # sound only because the spec dataclasses reject mixed-scope and empty
   # sequences at construction. These tests pin those guarantees next to the
