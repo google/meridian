@@ -29,6 +29,7 @@ import xarray as xr
 __all__ = [
     "Date",
     "DateInterval",
+    "DateRange",
     "TimeCoordinates",
     "normalize_date",
     "normalize_date_interval",
@@ -218,6 +219,148 @@ def validate_time_coordinates(time: Sequence[str] | None) -> None:
 
   if len(time) > 1:
     _validate_time_spacing(tuple(time))
+
+
+@dataclasses.dataclass(frozen=True)
+class DateRange:
+  """A date range `[start_date, end_date]` with both bounds inclusive.
+
+  This matches the convention used throughout Meridian's other date selection
+  APIs -- notably `TimeCoordinates.get_selected_dates` and
+  `expand_selected_time_dims` -- so that the same pair of dates selects the
+  same time periods wherever it is used.
+
+  Either bound may be omitted to leave that side open. An omitted bound is
+  resolved against the input data when the range is compiled, not at
+  construction time, so the same `DateRange` may cover different dates for
+  different datasets:
+
+  - `DateRange(start, None)`: from `start` through the last date in the data.
+  - `DateRange(None, end)`: from the first date in the data through `end`.
+  - `DateRange()`: the entire date range of the data. This is the identity
+    range; specifying it is equivalent to applying no date restriction at all.
+
+  A range whose bounds are equal is valid and selects that single date.
+
+  A bound that is present must name one of the input data's time coordinates
+  exactly; a bound falling between two coordinates is rejected. Because it
+  depends on the data, the check happens when the range is compiled against an
+  `InputData`, not at construction time.
+
+  Note:
+    The `mmm.v1.common.DateInterval` proto that these specs serialize to uses
+    the opposite, *half-open* `[start_date, end_date)` convention. The
+    conversion between the two is performed in the serialization layer, which
+    is the only place the two conventions meet.
+
+  Attributes:
+    start_date: The start date (inclusive). Can be a `datetime.date`,
+      `datetime.datetime`, `np.datetime64`, or an ISO-formatted string
+      ('YYYY-MM-DD'). If None, implies all dates up to `end_date`.
+    end_date: The end date (inclusive). Can be a `datetime.date`,
+      `datetime.datetime`, `np.datetime64`, or an ISO-formatted string
+      ('YYYY-MM-DD'). If None, implies all dates from `start_date` onwards.
+  """
+
+  start_date: Date | None = None
+  end_date: Date | None = None
+
+  def __post_init__(self) -> None:
+    start = normalize_date(self.start_date)
+    end = normalize_date(self.end_date)
+    if start is not None and end is not None and start > end:
+      raise ValueError(f"`start_date` ({start}) must be <= `end_date` ({end}).")
+    object.__setattr__(self, "start_date", start)
+    object.__setattr__(self, "end_date", end)
+
+  @classmethod
+  def from_date_interval(
+      cls, date_interval: DateInterval
+  ) -> "DateRange":
+    """Creates a `DateRange` from a `DateInterval` tuple.
+
+    The tuple is interpreted with both bounds *inclusive*, the convention
+    `TimeCoordinates.get_selected_dates` uses. It is therefore not
+    interchangeable with the half-open `mmm.v1.common.DateInterval` proto of
+    the same name.
+
+    Args:
+      date_interval: An inclusive `(start_date, end_date)` tuple.
+
+    Returns:
+      The equivalent `DateRange`.
+    """
+    return cls(start_date=date_interval[0], end_date=date_interval[1])
+
+  @property
+  def date_interval(self) -> tuple[datetime.date | None, datetime.date | None]:
+    """Returns a normalized, inclusive `(start_date, end_date)` tuple."""
+    return (self.start_date, self.end_date)  # pyrefly: ignore[bad-return]
+
+
+def nearest_coordinates_hint(
+    target: datetime.date, dates: Sequence[datetime.date]
+) -> str:
+  """Describes the time coordinates bracketing `target`, for error messages."""
+  earlier = [date for date in dates if date < target]
+  later = [date for date in dates if date > target]
+  nearest = [str(d) for d in earlier[-1:] + later[:1]]
+  if not nearest:
+    return ""
+  return f" The nearest time coordinates are {' and '.join(nearest)}."
+
+
+def compile_date_range_mask(
+    date_ranges: Sequence[DateRange],
+    dates: Sequence[datetime.date],
+    *,
+    spec_name: str,
+) -> np.ndarray:
+  """Compiles a sequence of `DateRange`s into a boolean mask over `dates`.
+
+  Each `DateRange` is the closed interval `[start_date, end_date]`, matching
+  the semantics documented on `DateRange`: both bounds are inclusive. An
+  omitted bound leaves that side open, so `DateRange()` selects every date. The
+  union of all the given ranges is taken.
+
+  Note: Every bound that is present must be one of `dates`.
+
+  Args:
+    date_ranges: The date ranges to compile.
+    dates: The date coordinates to compile against, in order.
+    spec_name: The `ModelSpec` attribute being compiled, used in error messages.
+
+  Returns:
+    A boolean array of shape `(len(dates),)`, `True` wherever the date falls
+    inside at least one of `date_ranges`.
+
+  Raises:
+    ValueError: If a bound is not one of `dates`.
+  """
+  known_dates = set(dates)
+  mask = np.zeros(len(dates), dtype=bool)
+  for date_range in date_ranges:
+    # `DateRange.__post_init__` already normalizes these, but the declared
+    # attribute type stays polymorphic (`Date | None`), so normalize again to
+    # compare `date` against `date` rather than against `str`.
+    start = normalize_date(date_range.start_date)
+    end = normalize_date(date_range.end_date)
+    for bound_name, bound in (("start_date", start), ("end_date", end)):
+      if bound is not None and bound not in known_dates:
+        raise ValueError(
+            f"`{spec_name}` has a `DateRange` whose `{bound_name}` ({bound}) is"
+            " not one of the input data's time coordinates. Date range bounds"
+            " must name an exact time coordinate."
+            + nearest_coordinates_hint(bound, dates)
+        )
+    mask |= np.array(
+        [
+            (start is None or date >= start) and (end is None or date <= end)
+            for date in dates
+        ],
+        dtype=bool,
+    )
+  return mask
 
 
 @dataclasses.dataclass(frozen=True)

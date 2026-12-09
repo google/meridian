@@ -68,3 +68,35 @@ def check_coords_match(dim: str, arrays: Sequence[xr.DataArray | None]):
       raise ValueError(
           f"`{dim}` coordinates of array `{name}` don't match."
       )
+
+
+def resolve_name_indices(
+    names: Sequence[str],
+    universe: Sequence[str],
+    *,
+    spec_name: str,
+    dim_name: str,
+) -> list[int]:
+  """Resolves coordinate names to their positional indices.
+
+  Args:
+    names: The names to resolve.
+    universe: The ordered coordinate values to resolve against.
+    spec_name: The `ModelSpec` attribute being compiled, used in error messages.
+    dim_name: The input data dimension being resolved against, used in error
+      messages.
+
+  Returns:
+    The index of each name in `universe`, in the order given.
+
+  Raises:
+    ValueError: If any name is absent from `universe`.
+  """
+  index_of = {name: index for index, name in enumerate(universe)}
+  unknown = [name for name in names if name not in index_of]
+  if unknown:
+    raise ValueError(
+        f"`{spec_name}` refers to {dim_name} that are not in the input data:"
+        f" {sorted(unknown)}. Available {dim_name}: {sorted(universe)}."
+    )
+  return [index_of[name] for name in names]

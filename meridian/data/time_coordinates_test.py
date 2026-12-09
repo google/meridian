@@ -979,5 +979,62 @@ class ValidateTimesTest(absltest.TestCase):
       )
 
 
+class CompileDateRangeMaskTest(parameterized.TestCase):
+
+  _DATES = [dt.date(2024, 1, d) for d in (1, 8, 15, 22)]
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="identity",
+          date_ranges=[time_coordinates.DateRange()],
+          expected=[True, True, True, True],
+      ),
+      dict(
+          testcase_name="closed",
+          date_ranges=[time_coordinates.DateRange("2024-01-08", "2024-01-15")],
+          expected=[False, True, True, False],
+      ),
+      dict(
+          testcase_name="union_of_open_ranges",
+          date_ranges=[
+              time_coordinates.DateRange(None, "2024-01-01"),
+              time_coordinates.DateRange("2024-01-22", None),
+          ],
+          expected=[True, False, False, True],
+      ),
+  )
+  def test_compiles_inclusive_union(self, date_ranges, expected):
+    np.testing.assert_array_equal(
+        time_coordinates.compile_date_range_mask(
+            date_ranges, self._DATES, spec_name="holdout"
+        ),
+        expected,
+    )
+
+  def test_rejects_bound_between_coordinates(self):
+    with self.assertRaisesRegex(
+        ValueError,
+        "`holdout` has a `DateRange` whose `end_date` \\(2024-01-10\\).*"
+        " The nearest time coordinates are 2024-01-08 and 2024-01-15.",
+    ):
+      time_coordinates.compile_date_range_mask(
+          [time_coordinates.DateRange(None, "2024-01-10")],
+          self._DATES,
+          spec_name="holdout",
+      )
+
+  def test_nearest_coordinates_hint_outside_coordinates(self):
+    self.assertEqual(
+        time_coordinates.nearest_coordinates_hint(
+            dt.date(2023, 12, 1), self._DATES
+        ),
+        " The nearest time coordinates are 2024-01-01.",
+    )
+    self.assertEqual(
+        time_coordinates.nearest_coordinates_hint(dt.date(2023, 12, 1), []),
+        "",
+    )
+
+
 if __name__ == "__main__":
   absltest.main()
