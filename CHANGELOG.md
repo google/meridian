@@ -23,6 +23,11 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Fix `sample_posterior(..., progress_callback=...)` on the JAX backend
+    deadlocking Jupyter/Colab kernels after ~1,000 draws. Step callbacks now
+    run on a single persistent Python thread for the duration of the sampling
+    call instead of directly on XLA's per-step C++ callback thread, avoiding
+    per-draw `ipykernel` ZMQ event-pipe leaks. Sampling results are unchanged.
 *   Fix `WeeklyOptimizationGrid.create()` failing on the JAX backend with
     `TypeError: unhashable type: 'list'` when `ModelSpec.saturation_spec` or
     `ModelSpec.adstock_decay_spec` is specified as a per-channel mapping.

@@ -16,10 +16,13 @@
 
 import abc
 from collections.abc import Callable
+import contextvars
 import dataclasses
 import functools
 import itertools
 import os
+import queue
+import threading
 from typing import Any, Optional, Sequence, Tuple, TYPE_CHECKING, Union
 import warnings
 
@@ -1311,47 +1314,98 @@ if _BACKEND == config.Backend.JAX:
     kwargs["seed"] = random.prng_key(kwargs["seed"])
     return experimental.mcmc.windowed_adaptive_nuts(**kwargs)
 
-  # Step callbacks of the NUTS sampler runs in flight, keyed by the handle that
-  # `xla_windowed_adaptive_nuts` passes into the compiled sampler. Looking the
-  # callback up at run time lets one compiled sampler serve every run.
-  _nuts_step_callbacks: dict[int, Callable[[int], None]] = {}
+  _STOP_CALLBACK_DISPATCHER = object()
+
+  class _StepCallbackDispatcher:
+    """Delivers NUTS step callbacks on one persistent Python thread.
+
+    `jax.debug.callback` invokes Python from an XLA C++ worker thread whose
+    temporary `PyThreadState` is destroyed after each step. Every step would
+    otherwise appear to `threading.local()` and `threading.current_thread()` as
+    a brand-new `_DummyThread`. In Jupyter/Colab kernels (`ipykernel`), writing
+    output or updating a progress widget from a `_DummyThread` allocates a ZMQ
+    event pipe that garbage collection never closes because
+    `_DummyThread.is_alive()` stays `True`, exhausting libzmq's socket limit
+    around 1,000 draws and deadlocking the kernel. Forwarding step counts
+    through a queue to a single real `threading.Thread` keeps callbacks on one
+    reusable thread that terminates cleanly when sampling finishes.
+    """
+
+    def __init__(self, callback: Callable[[int], None]):
+      """Initializes the dispatcher for one sampling call."""
+      self._callback = callback
+      self._queue: queue.SimpleQueue[Any] = queue.SimpleQueue()
+      self._failed = False
+      self._stop_immediately = False
+      ctx = contextvars.copy_context()
+      self._thread = threading.Thread(
+          target=ctx.run,
+          args=(self._run,),
+          name="meridian-nuts-progress",
+          daemon=True,
+      )
+
+    def start(self) -> None:
+      """Starts the background callback worker thread."""
+      self._thread.start()
+
+    def enqueue(self, n_divergent: int) -> None:
+      """Enqueues one completed step's divergent-chain count."""
+      self._queue.put(n_divergent)
+
+    def close(self, *, drain: bool = True) -> None:
+      """Signals the worker to exit and waits for it to terminate."""
+      if not drain:
+        self._stop_immediately = True
+      self._queue.put(_STOP_CALLBACK_DISPATCHER)
+      if self._thread.ident is not None:
+        self._thread.join()
+
+    def _run(self) -> None:
+      """Drains step counts and invokes the callback in FIFO order."""
+      while True:
+        item = self._queue.get()
+        if item is _STOP_CALLBACK_DISPATCHER or self._stop_immediately:
+          return
+        try:
+          self._callback(item)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+          # An exception raised by progress reporting must never abort sampling
+          # or kill the worker thread. Report the first failure once and keep
+          # calling the callback since the failure may be transient.
+          if not self._failed:
+            self._failed = True
+            warnings.warn(
+                f"The MCMC step callback raised {e!r}; sampling continues and"
+                " further failures of the callback are not reported.",
+                RuntimeWarning,
+            )
+
+  # Step callback dispatchers of the NUTS sampler runs in flight, keyed by the
+  # handle that `xla_windowed_adaptive_nuts` passes into the compiled sampler.
+  # Looking the dispatcher up at run time lets one compiled sampler serve every
+  # run.
+  _nuts_step_callbacks: dict[int, _StepCallbackDispatcher] = {}
   _nuts_step_callback_handles = itertools.count()
-  # Handles whose step callback has already raised, so that a callback failing
-  # on every step is reported once per run rather than once per step.
-  _nuts_step_callbacks_failed: set[int] = set()
 
   def _report_nuts_step(handle, has_stepped, n_divergent) -> None:
-    """Forwards one step of the compiled NUTS sampler to its step callback.
+    """Forwards one step of the compiled NUTS sampler to its dispatcher.
 
     Runs on the host, through `jax.debug.callback`, for every step that the
-    sampler traces.
+    sampler traces. Only enqueues the integer count; the callback itself runs
+    on the dispatcher's persistent Python thread.
 
     Args:
-      handle: Key of the step callback in `_nuts_step_callbacks`.
+      handle: Key of the step callback dispatcher in `_nuts_step_callbacks`.
       has_stepped: Scalar boolean, whether any chain took a leapfrog step.
       n_divergent: Scalar count of chains whose transition diverged.
     """
     if not has_stepped:
       return
-    handle = int(handle)
-    step_callback = _nuts_step_callbacks.get(handle)
-    if step_callback is None:
+    dispatcher = _nuts_step_callbacks.get(int(handle))
+    if dispatcher is None:
       return
-    try:
-      step_callback(int(n_divergent))
-    except Exception as e:  # pylint: disable=broad-exception-caught
-      # An exception raised inside a JAX host callback aborts the whole
-      # sampling run. Reporting progress must never do that, so the first
-      # failure is reported as a warning instead, and the callback keeps being
-      # called since the failure may be transient.
-      if handle in _nuts_step_callbacks_failed:
-        return
-      _nuts_step_callbacks_failed.add(handle)
-      warnings.warn(
-          f"The MCMC step callback raised {e!r}; sampling continues and"
-          " further failures of the callback are not reported.",
-          RuntimeWarning,
-      )
+    dispatcher.enqueue(int(n_divergent))
 
   def _jax_nuts_step_reporting_trace_fn(handle):
     """Returns the default NUTS trace function, reporting every step to host."""
@@ -1767,8 +1821,9 @@ if _BACKEND == config.Backend.JAX:
     Args:
       step_callback: Optional callable invoked on the host after every MCMC
         step, adaptation steps included, with the number of chains whose
-        transition diverged. It runs on a JAX callback thread and must be fast;
-        exceptions it raises are reported as warnings. Reporting steps holds the
+        transition diverged. It runs on a single background Python thread for
+        the duration of the call and must be fast; exceptions it raises are
+        reported as warnings. Reporting steps holds the
         adaptation draws in device memory until the run finishes, which raises
         the draw-buffer memory by `num_adaptation_steps / n_draws`. Reporting
         steps relies on the default trace function, so it cannot be combined
@@ -1808,8 +1863,11 @@ if _BACKEND == config.Backend.JAX:
           " reporting the MCMC steps relies on the default trace function."
       )
     handle = next(_nuts_step_callback_handles)
-    _nuts_step_callbacks[handle] = step_callback
+    dispatcher = _StepCallbackDispatcher(step_callback)
+    completed = False
     try:
+      _nuts_step_callbacks[handle] = dispatcher
+      dispatcher.start()
       reporting_sampler = (
           _jax_xla_flat_windowed_adaptive_nuts_reporting_steps
           if flat
@@ -1817,12 +1875,13 @@ if _BACKEND == config.Backend.JAX:
       )
       result = reporting_sampler(handle, **kwargs)
       # Wait for the run and for its pending step callbacks, so that every
-      # step has been reported by the time the sampler returns.
+      # step has been enqueued before the dispatcher drains and exits.
       result = jax.block_until_ready(result)
       jax.effects_barrier()
+      completed = True
     finally:
-      del _nuts_step_callbacks[handle]
-      _nuts_step_callbacks_failed.discard(handle)
+      _nuts_step_callbacks.pop(handle, None)
+      dispatcher.close(drain=completed)
     return result
 
   def _jax_adstock_process_conv(

@@ -17,10 +17,12 @@
 # pylint: disable=g-import-not-at-top
 
 import contextlib
+import contextvars
 import dataclasses
 import importlib
 import os
 import sys
+import threading
 from unittest import mock
 import warnings
 
@@ -57,6 +59,27 @@ def _reload_backend_modules():
       importlib.reload(sys.modules["meridian.backend"])
     else:
       importlib.import_module("meridian.backend")
+
+
+def setUpModule():
+  """Loads the TensorFlow backend once, before any test patches `sys.modules`.
+
+  `BackendInitializationTest` and `BackendJaxX64Test` restore `sys.modules`
+  after each test, which drops every module that the test imported for the
+  first time. TensorFlow modules register global state when they are imported
+  and fail when they are imported a second time. If one of those tests is the
+  first in its shard to load the TensorFlow backend, later TensorFlow tests in
+  that shard fail with errors such as "The proto value '10' is already
+  registered". Which tests share a shard changes whenever a test is added, so
+  the TensorFlow backend is loaded here, where nothing is dropped afterwards.
+  """
+  original_backend = config.get_backend()
+  with warnings.catch_warnings():
+    warnings.simplefilter("ignore", (UserWarning, FutureWarning))
+    config.set_backend(config.Backend.TENSORFLOW)
+    importlib.reload(backend)
+    config.set_backend(original_backend)
+    importlib.reload(backend)
 
 
 class BackendInitializationTest(parameterized.TestCase):
@@ -2916,6 +2939,43 @@ class XlaWindowedAdaptiveNutsTest(BackendTest):
     self.assertLen(runtime_warnings, 1)
     self.assertIn("progress sink unavailable", str(runtime_warnings[0].message))
 
+  def test_step_callback_runs_on_single_persistent_python_thread_jax(self):
+    self._set_backend_for_test(_JAX)
+
+    test_ctx = contextvars.ContextVar("step_callback_ctx", default="unset")
+    seen_threads = []
+    seen_ctx_values = []
+
+    def record_thread(n_divergent: int) -> None:
+      del n_divergent
+      seen_threads.append(threading.current_thread())
+      seen_ctx_values.append(test_ctx.get())
+
+    model = self._get_test_model(dims=2)
+    token = test_ctx.set("caller-context")
+    try:
+      self._run_sampling(
+          backend_name=_JAX,
+          model=model,
+          n_chains=2,
+          n_draws=10,
+          num_adaptation_steps=5,
+          seed_int=13,
+          step_callback=record_thread,
+      )
+    finally:
+      test_ctx.reset(token)
+
+    self.assertLen(seen_threads, 15)
+    self.assertEqual(seen_ctx_values, ["caller-context"] * 15)
+    unique_threads = set(seen_threads)
+    self.assertLen(unique_threads, 1)
+    worker_thread = next(iter(unique_threads))
+    # Must be a real Python Thread (not a per-step _DummyThread) that exits
+    # cleanly once sampling finishes so notebook kernels reclaim its resources.
+    self.assertIs(type(worker_thread), threading.Thread)
+    self.assertFalse(worker_thread.is_alive())
+
 
 class FlatWindowedAdaptiveNutsTest(parameterized.TestCase):
   """Tests NUTS on one flat state, the default (`MERIDIAN_FLAT_NUTS`)."""
@@ -3085,6 +3145,29 @@ class FlatWindowedAdaptiveNutsTest(parameterized.TestCase):
     )
     flat.assert_called_once_with(mock.ANY, n_draws=1)
     per_part.assert_not_called()
+
+  def test_step_callback_dispatcher_cleans_up_on_sampler_error(self):
+    flat, _ = self._patch_samplers(reporting=True)
+    captured: list[tuple[int, object]] = []
+
+    def fail_sampler(handle, **kwargs):
+      del kwargs
+      callbacks = getattr(backend, "_nuts_step_callbacks")
+      dispatcher = callbacks[handle]
+      captured.append((handle, dispatcher))
+      getattr(backend, "_report_nuts_step")(handle, True, 1)
+      raise RuntimeError("sampler failed")
+
+    flat.side_effect = fail_sampler
+    with self.assertRaisesRegex(RuntimeError, "sampler failed"):
+      backend.xla_windowed_adaptive_nuts(
+          step_callback=lambda n_divergent: None, n_draws=1
+      )
+
+    self.assertLen(captured, 1)
+    handle, dispatcher = captured[0]
+    self.assertNotIn(handle, getattr(backend, "_nuts_step_callbacks"))
+    self.assertFalse(getattr(dispatcher, "_thread").is_alive())
 
   # TODO: Remove with the `MERIDIAN_FLAT_NUTS` opt-out.
   def test_step_callback_uses_per_part_reporting_sampler_when_disabled(self):
