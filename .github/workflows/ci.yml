@@ -113,6 +113,8 @@ jobs:
         run: pytest -vv -n 2 ${{ matrix.test-group.args }}
         env:
           MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          # Avoid OpenMP/BLAS thread contention across xdist workers.
+          OMP_NUM_THREADS: "1"
 
   # One job for each Python version and backend, with the names that Copybara
   # waits for (see `github_actions` in `copy.bara.sky`). Each runs after all the
