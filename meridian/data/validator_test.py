@@ -99,5 +99,26 @@ class ValidatorTest(parameterized.TestCase):
     validator.validate_time_coord_format(data_no_time)
 
 
+class ResolveNameIndicesTest(absltest.TestCase):
+
+  def test_returns_indices_in_given_order(self):
+    self.assertEqual(
+        validator.resolve_name_indices(
+            ["c", "a"], ["a", "b", "c"], spec_name="holdout", dim_name="geos"
+        ),
+        [2, 0],
+    )
+
+  def test_rejects_unknown_names(self):
+    with self.assertRaisesRegex(
+        ValueError,
+        r"`holdout` refers to geos that are not in the input data: \['x'\]\."
+        r" Available geos: \['a', 'b'\]\.",
+    ):
+      validator.resolve_name_indices(
+          ["a", "x"], ["b", "a"], spec_name="holdout", dim_name="geos"
+      )
+
+
 if __name__ == "__main__":
   absltest.main()
