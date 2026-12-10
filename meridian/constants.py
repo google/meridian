@@ -897,3 +897,5 @@ POSTERIOR_THINNING_SEED = 'posterior_thinning_seed'
 # Calibration constants.
 IS_CALIBRATED = 'is_calibrated'
 CALIBRATION_OUTPUTS = 'calibration_outputs'
+
+_BENCH_NOOP = 1210
