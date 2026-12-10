@@ -23,6 +23,9 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   `MediaSummary.summary_table()` shows spend with the currency symbol in KPI
+    models too, not only in revenue models. The new `constants.MONETARY_METRICS`
+    lists the media summary metrics that are amounts of money in every model.
 *   Fix `sample_posterior(..., progress_callback=...)` on the JAX backend
     deadlocking Jupyter/Colab kernels after ~1,000 draws. Step callbacks now
     run on a single persistent Python thread for the duration of the sampling

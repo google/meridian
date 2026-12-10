@@ -33,7 +33,6 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-
 __all__ = [
     'ModelDiagnostics',
     'ModelFit',
@@ -529,9 +528,7 @@ class ModelFit:
   @staticmethod
   def _select_all_data(expected_vs_actual: xr.Dataset) -> xr.Dataset:
     """Selects the `'All Data'` evaluation set and drops its coordinate."""
-    return expected_vs_actual.sel(
-        {c.EVALUATION_SET_VAR: c.ALL_DATA}, drop=True
-    )
+    return expected_vs_actual.sel({c.EVALUATION_SET_VAR: c.ALL_DATA}, drop=True)
 
   def plot_model_fit(
       self,
@@ -1867,10 +1864,9 @@ class MediaSummary:
           c.PCT_OF_IMPRESSIONS,
           c.PCT_OF_SPEND,
       ])
-      monetary_metrics = [c.CPM, c.CPIK, c.MCPIK] + [
-          c.SPEND,
-          c.INCREMENTAL_OUTCOME,
-      ] * use_revenue
+      monetary_metrics = (
+          list(c.MONETARY_METRICS) + [c.INCREMENTAL_OUTCOME] * use_revenue
+      )
       summary_metrics = self.get_paid_summary_metrics()
       columns_rename_dict = {
           c.PCT_OF_IMPRESSIONS: summary_text.PCT_IMPRESSIONS_COL,
@@ -1915,8 +1911,8 @@ class MediaSummary:
     # symbol.
     for k in monetary_metrics:
       if k in df.columns:
-        df[k] = df[k].astype(str).map(
-            lambda v: v if v == 'nan' else currency + v
+        df[k] = (
+            df[k].astype(str).map(lambda v: v if v == 'nan' else currency + v)
         )
 
     # Format the model result data variables as central_tendency (ci_lo, ci_hi).

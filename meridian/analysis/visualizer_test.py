@@ -2395,6 +2395,23 @@ class MediaSummaryTest(parameterized.TestCase):
         all(mcpik == "nan (nan, nan)" for mcpik in df[c.MCPIK][~channel_rows])
     )
 
+  def test_media_summary_summary_table_format_monetary_kpi(self):
+    media_summary_metrics = (
+        test_utils.generate_paid_summary_metrics().drop_vars([c.ROI, c.MROI])
+    )
+    with mock.patch.object(
+        visualizer.MediaSummary, "get_paid_summary_metrics"
+    ) as mock_paid_metrics:
+      mock_paid_metrics.return_value = media_summary_metrics
+      df = self.media_summary_kpi.summary_table(currency="₽")
+    # Spend and the cost metrics are amounts of money in KPI models too.
+    for metric in (c.SPEND, c.CPM, c.CPIK):
+      self.assertTrue(all("₽" in value for value in df[metric]), metric)
+    # Incremental KPI is a count, not money.
+    self.assertFalse(
+        any("₽" in value for value in df[summary_text.INC_KPI_COL])
+    )
+
   @parameterized.named_parameters(("cpik", c.CPIK), ("mcpik", c.MCPIK))
   def test_media_summary_summary_table_cost_per_kpi_uses_median(
       self, metric: str
@@ -3019,7 +3036,7 @@ class MediaSummaryTest(parameterized.TestCase):
     self.assertEqual(
         plot.mark.point.stroke,
         alt.expr(
-            f'datum.{c.INCREMENTAL_OUTCOME} == 0 ?'
+            f"datum.{c.INCREMENTAL_OUTCOME} == 0 ?"
             f' scale("color", datum.{c.CHANNEL}) : null'
         ),
     )
