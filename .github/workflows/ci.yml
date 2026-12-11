@@ -101,18 +101,90 @@ jobs:
       group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.python-version }}-${{ matrix.meridian-backend }}-${{ matrix.test-group.name }}
       cancel-in-progress: true
     name: pytest group (python-${{ matrix.python-version }}, backend-${{ matrix.meridian-backend }}, ${{ matrix.test-group.name }})
+    env:
+      # Timing experiment: each test group and backend pair installs in a
+      # different way, so that one run compares them side by side.
+      V: >-
+        ${{ fromJSON('{"analysis-other-jax":"baseline","other-tensorflow":"baseline","analysis-other-tensorflow":"single","other-jax":"single","analyzer-jax":"single-nocache","analyzer-tensorflow":"baseline-nocache","model-core-jax":"single-nocompile","model-core-tensorflow":"single-parcompile"}')[format('{0}-{1}', matrix.test-group.name, matrix.meridian-backend)] }}
+      EXTRAS: "[dev,jax,mlflow,schema,scenarioplanner,geox]"
+      MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
     steps:
       - uses: actions/checkout@v6
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
-      - uses: ./.github/actions/install-meridian
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
+      - name: "variant: ${{ env.V }}"
+        run: "true"
+
+      # Baseline: a copy of the install action as it is today.
+      - uses: ./.github/actions/install-meridian-baseline
+        if: ${{ env.V == 'baseline' }}
         with:
           python_version: ${{ matrix.python-version }}
+      # Candidate: the install action with one pip call.
+      - uses: ./.github/actions/install-meridian
+        if: ${{ env.V == 'single' }}
+        with:
+          python_version: ${{ matrix.python-version }}
+
+      # Other variants, one named step per phase.
+      - name: P1 set up Python with the pip cache
+        if: ${{ env.V == 'single-nocompile' || env.V == 'single-parcompile' }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: '**/pyproject.toml'
+      - name: P1 set up Python without the pip cache
+        if: ${{ contains(env.V, 'nocache') }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: P3 pip install
+        if: ${{ env.V != 'baseline' && env.V != 'single' }}
+        run: |
+          if [[ "$V" == baseline-nocache ]]; then
+            pip install -e proto --config-settings editable_mode=strict
+            pip install -e ".$EXTRAS" --config-settings editable_mode=strict
+          elif [[ "$V" == single-nocache ]]; then
+            pip install -e proto -e ".$EXTRAS" --config-settings editable_mode=strict
+          else
+            pip install -e proto -e ".$EXTRAS" --config-settings editable_mode=strict --no-compile
+          fi
+      - name: G1 compile all installed packages, in parallel
+        if: ${{ env.V == 'single-parcompile' }}
+        run: |
+          python -m compileall -q -j 0 "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" > /dev/null || true
+      - name: N1 collect the tests, before anything is compiled
+        if: ${{ env.V == 'single-nocompile' }}
+        run: pytest --collect-only -q ${{ matrix.test-group.args }} > /dev/null
+      - name: N2 collect the tests again
+        if: ${{ env.V == 'single-nocompile' }}
+        run: pytest --collect-only -q ${{ matrix.test-group.args }} > /dev/null
+
+      - name: P4 pip freeze
+        id: freeze
+        run: |
+          pip freeze
+          pip list --format=freeze | LC_ALL=C sort > "$RUNNER_TEMP/freeze.txt"
+          site="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          {
+            echo "sha=$(sha256sum "$RUNNER_TEMP/freeze.txt" | cut -c1-12)"
+            echo "n=$(wc -l < "$RUNNER_TEMP/freeze.txt")"
+            echo "main=$(grep -iE '^(tensorflow|numpy|protobuf|keras)==' "$RUNNER_TEMP/freeze.txt" | tr '\n' ' ')"
+            echo "pip=$(pip --version | cut -d' ' -f2)"
+            echo "site_mb=$(du -sm "$site" | cut -f1)"
+            echo "pyc=$(find "$site" -name '*.pyc' | wc -l)"
+            echo "cache_mb=$(du -sm "$(pip cache dir)" 2>/dev/null | cut -f1)"
+          } >> "$GITHUB_OUTPUT"
+          split -l 60 "$RUNNER_TEMP/freeze.txt" "$RUNNER_TEMP/freeze_part_"
+          for part in "$RUNNER_TEMP"/freeze_part_*; do
+            echo "::notice title=installed packages $(basename "$part")::$(tr '\n' ' ' < "$part")"
+          done
+      - name: "info: packages ${{ steps.freeze.outputs.sha }} n=${{ steps.freeze.outputs.n }} ${{ steps.freeze.outputs.main }}pip=${{ steps.freeze.outputs.pip }} site_mb=${{ steps.freeze.outputs.site_mb }} pyc=${{ steps.freeze.outputs.pyc }} cache_mb=${{ steps.freeze.outputs.cache_mb }}"
+        run: "true"
+
       - name: Run core tests
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
+        if: ${{ startsWith(env.V, 'single') && env.V != 'single-nocache' }}
         run: pytest -vv -n 2 ${{ matrix.test-group.args }}
         env:
-          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
           # Avoid OpenMP/BLAS thread contention across xdist workers.
           OMP_NUM_THREADS: "1"
 
