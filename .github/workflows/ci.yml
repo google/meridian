@@ -125,7 +125,9 @@ jobs:
   pytest:
     needs: pytest-group
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    # These jobs run no tests, so they use the small runner. When the standard
+    # runners are busy, a small runner is still assigned quickly.
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     strategy:
       matrix:
