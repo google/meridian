@@ -5285,8 +5285,10 @@ class ChangepointsTest(
         knot_warnings,
         [
             "There are overlapping knots (for mu_t) and changepoints (for beta)"
-            " in a geo model. If convergence is an issue, consider dropping"
-            " either one of the overlapping knots or changepoints, or"
+            " in a geo model. If you are using the default full knots, consider"
+            " enabling Automatic Knot Selection (enable_aks=True). If"
+            " convergence is an issue, consider dropping an overlapping knot"
+            " (for example, using excluded_knots in AKS) or changepoint, or"
             " replacing the knots with control variables.\nChangepoints on a"
             f" knot: {self.media[0]}: {self.dates[changepoint].isoformat()}."
         ],

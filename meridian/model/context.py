@@ -600,8 +600,10 @@ _NATIONAL_KNOT_OVERLAP_ERROR = (
 )
 _GEO_KNOT_OVERLAP_WARNING = (
     "There are overlapping knots (for mu_t) and changepoints (for beta) in a"
-    " geo model. If convergence is an issue, consider dropping either one of"
-    " the overlapping knots or changepoints, or replacing the knots with"
+    " geo model. If you are using the default full knots, consider enabling"
+    " Automatic Knot Selection (enable_aks=True). If convergence is an issue,"
+    " consider dropping an overlapping knot (for example, using"
+    " excluded_knots in AKS) or changepoint, or replacing the knots with"
     " control variables."
 )
 
