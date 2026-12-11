@@ -101,18 +101,119 @@ jobs:
       group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.python-version }}-${{ matrix.meridian-backend }}-${{ matrix.test-group.name }}
       cancel-in-progress: true
     name: pytest group (python-${{ matrix.python-version }}, backend-${{ matrix.meridian-backend }}, ${{ matrix.test-group.name }})
+    env:
+      # Timing experiment: each test group and backend pair installs in a
+      # different way, so that one run compares them side by side.
+      V: >-
+        ${{ fromJSON('{"analyzer-tensorflow":"control","analyzer-jax":"phases","analysis-other-tensorflow":"phases-nocache","analysis-other-jax":"single","model-core-tensorflow":"single-nocache","model-core-jax":"phases-nocompile","other-tensorflow":"single-nocompile","other-jax":"fine"}')[format('{0}-{1}', matrix.test-group.name, matrix.meridian-backend)] }}
+      EXTRAS: "[dev,jax,mlflow,schema,scenarioplanner,geox]"
+      MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+      PROBE: "import tensorflow, tensorflow_probability, jax, scipy.stats, pandas, xarray, arviz, altair, statsmodels.api; from meridian.model import model; from meridian.analysis import analyzer, optimizer, visualizer"
     steps:
       - uses: actions/checkout@v6
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
+      - name: "variant: ${{ env.V }}"
+        run: "true"
+
+      # Control: the install action, unchanged.
       - uses: ./.github/actions/install-meridian
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
+        if: ${{ env.V == 'control' }}
         with:
           python_version: ${{ matrix.python-version }}
+
+      # All other variants: the same install, one named step per phase.
+      - name: P1 set up Python with the pip cache
+        id: setup
+        if: ${{ env.V != 'control' && !contains(env.V, 'nocache') }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: '**/pyproject.toml'
+      - name: P1 set up Python without the pip cache
+        if: ${{ contains(env.V, 'nocache') }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: "info: pip cache hit = ${{ steps.setup.outputs.cache-hit }}"
+        if: ${{ env.V != 'control' }}
+        run: "true"
+
+      - name: F1 clone tensorflow at the tag the proto build uses
+        if: ${{ env.V == 'fine' }}
+        run: git clone --quiet --depth=1 --branch v2.18.0 https://github.com/tensorflow/tensorflow.git "$RUNNER_TEMP/tensorflow"
+      - name: F2 clone googleapis
+        if: ${{ env.V == 'fine' }}
+        run: git clone --quiet --depth=1 https://github.com/googleapis/googleapis.git "$RUNNER_TEMP/googleapis"
+
+      - name: P2 pip install proto
+        if: ${{ startsWith(env.V, 'phases') || env.V == 'fine' }}
+        run: pip install -e proto --config-settings editable_mode=strict $NO_COMPILE
+        env:
+          NO_COMPILE: ${{ contains(env.V, 'nocompile') && '--no-compile' || '' }}
+      - name: P2 list packages after proto
+        id: after_proto
+        if: ${{ startsWith(env.V, 'phases') || env.V == 'fine' }}
+        run: |
+          pip list --format=freeze > "$RUNNER_TEMP/after_proto.txt"
+          echo "info=$(grep -iE '^(tensorflow|numpy|protobuf|keras)==' "$RUNNER_TEMP/after_proto.txt" | tr '\n' ' ')n=$(wc -l < "$RUNNER_TEMP/after_proto.txt")" >> "$GITHUB_OUTPUT"
+      - name: "info after proto: ${{ steps.after_proto.outputs.info }}"
+        if: ${{ startsWith(env.V, 'phases') || env.V == 'fine' }}
+        run: "true"
+
+      - name: F3 pip resolves meridian without installing
+        if: ${{ env.V == 'fine' }}
+        run: pip install --dry-run --quiet --report "$RUNNER_TEMP/report.json" -e ".$EXTRAS" --config-settings editable_mode=strict
+
+      - name: P3 pip install meridian
+        if: ${{ env.V != 'control' }}
+        run: |
+          if [[ "$V" == single* ]]; then
+            pip install -e proto -e ".$EXTRAS" --config-settings editable_mode=strict $NO_COMPILE
+          else
+            pip install -e ".$EXTRAS" --config-settings editable_mode=strict $NO_COMPILE
+          fi
+        env:
+          NO_COMPILE: ${{ (contains(env.V, 'nocompile') || env.V == 'fine') && '--no-compile' || '' }}
+
+      - name: F4 compile all installed packages
+        if: ${{ env.V == 'fine' }}
+        run: |
+          python -m compileall -q "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" || true
+
+      - name: N1 first import, before anything is compiled
+        if: ${{ env.V == 'phases-nocompile' }}
+        run: python -c "$PROBE"
+      - name: N2 second import
+        if: ${{ env.V == 'phases-nocompile' }}
+        run: python -c "$PROBE"
+
+      - name: P4 pip freeze
+        id: freeze
+        run: |
+          pip freeze
+          pip list --format=freeze | LC_ALL=C sort > "$RUNNER_TEMP/freeze.txt"
+          site="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          {
+            echo "sha=$(sha256sum "$RUNNER_TEMP/freeze.txt" | cut -c1-12)"
+            echo "n=$(wc -l < "$RUNNER_TEMP/freeze.txt")"
+            echo "main=$(grep -iE '^(tensorflow|numpy|protobuf|keras)==' "$RUNNER_TEMP/freeze.txt" | tr '\n' ' ')"
+            echo "pip=$(pip --version | cut -d' ' -f2)"
+            echo "site_mb=$(du -sm "$site" | cut -f1)"
+            echo "cache_mb=$(du -sm "$(pip cache dir)" 2>/dev/null | cut -f1)"
+            echo "built=$(pip cache list 2>/dev/null | grep -c '^ - ')"
+            echo "sdists=$(grep -o 'tar.gz"' "$RUNNER_TEMP/report.json" 2>/dev/null | wc -l)"
+          } >> "$GITHUB_OUTPUT"
+          split -l 60 "$RUNNER_TEMP/freeze.txt" "$RUNNER_TEMP/freeze_part_"
+          for part in "$RUNNER_TEMP"/freeze_part_*; do
+            echo "::notice title=installed packages $(basename "$part")::$(tr '\n' ' ' < "$part")"
+          done
+      - name: "info: packages ${{ steps.freeze.outputs.sha }} n=${{ steps.freeze.outputs.n }} ${{ steps.freeze.outputs.main }}pip=${{ steps.freeze.outputs.pip }} site_mb=${{ steps.freeze.outputs.site_mb }} cache_mb=${{ steps.freeze.outputs.cache_mb }} built=${{ steps.freeze.outputs.built }} sdists=${{ steps.freeze.outputs.sdists }}"
+        run: "true"
+
       - name: Run core tests
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
+        if: ${{ env.V == 'control' || env.V == 'single' || env.V == 'single-nocompile' }}
         run: pytest -vv -n 2 ${{ matrix.test-group.args }}
         env:
-          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
           # Avoid OpenMP/BLAS thread contention across xdist workers.
           OMP_NUM_THREADS: "1"
 
