@@ -110,7 +110,7 @@ jobs:
           python_version: ${{ matrix.python-version }}
       - name: Run core tests
         if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
-        run: pytest -vv -n 2 ${{ matrix.test-group.args }}
+        run: pytest -vv -n 2 --dist worksteal ${{ matrix.test-group.args }}
         env:
           MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
           # Avoid OpenMP/BLAS thread contention across xdist workers.
