@@ -5527,3 +5527,6 @@ def overrides_incremental_outcome(analyzer_class: type[Analyzer]) -> bool:
     if any(member in vars(cls) for member in _INCREMENTAL_OUTCOME_MEMBERS):
       return True
   return False
+
+
+_BENCH_NOOP = 121103
