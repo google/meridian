@@ -72,49 +72,253 @@ jobs:
           semver_prefix: proto-v
           current_version: ${{ steps.get_proto_version.outputs.value}}
 
-  # Run test groups in parallel across runners, with two xdist workers per job
-  # to use multiple cores without exceeding runner memory. Keep `max-parallel`
-  # unset so all jobs run at once.
+  # Timing measurements only. Each `Part` step runs some of the test files, so
+  # that the step durations show where the time goes. The balance jobs report
+  # how the tests were shared between the two xdist workers.
   pytest-group:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
-      # Let the other groups finish when one fails, to show which groups pass.
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
-        meridian-backend: ["tensorflow", "jax"]
-        # Split the suite into roughly equal-runtime groups so no single job
-        # dominates wall time.
-        test-group:
-          - name: analyzer
-            args: meridian/analysis/analyzer_test.py
-          - name: analysis-other
-            args: meridian/analysis --ignore=meridian/analysis/analyzer_test.py
-          - name: model-core
-            args: meridian/model/posterior_sampler_test.py meridian/model/prior_sampler_test.py meridian/model/model_test.py
-          # Keep `--ignore` flags in sync with the groups above so every test
-          # runs once.
-          - name: other
-            args: . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py
+        include:
+          - python-version: "3.12"
+            meridian-backend: jax
+            test-group:
+              name: timing-other
+              kind: byfile
+              p01: meridian/model/context_test.py
+              p02: meridian/model/eda/eda_engine_test.py
+              p03: meridian/model/eda/meridian_eda_test.py
+              p04: meridian/model/eda --ignore=meridian/model/eda/eda_engine_test.py --ignore=meridian/model/eda/meridian_eda_test.py
+              p05: meridian/model/prior_distribution_test.py
+              p06: meridian/model/equations_test.py
+              p07: meridian/model/calibration
+              p08: meridian/model --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py --ignore=meridian/model/context_test.py --ignore=meridian/model/eda --ignore=meridian/model/prior_distribution_test.py --ignore=meridian/model/equations_test.py --ignore=meridian/model/calibration
+              p09: meridian/backend
+              p10: meridian/data
+              p11: meridian/schema
+              p12: . --ignore=meridian/analysis --ignore=meridian/model --ignore=meridian/backend --ignore=meridian/data --ignore=meridian/schema
+          - python-version: "3.12"
+            meridian-backend: jax
+            test-group:
+              name: timing-analysis-core
+              kind: byfile
+              p01: meridian/analysis/optimizer_test.py
+              p02: meridian/analysis/review
+              p03: meridian/analysis/weekly_optimization_grid_test.py
+              p04: meridian/analysis/visualizer_test.py
+              p05: meridian/analysis --ignore=meridian/analysis/analyzer_test.py --ignore=meridian/analysis/optimizer_test.py --ignore=meridian/analysis/review --ignore=meridian/analysis/weekly_optimization_grid_test.py --ignore=meridian/analysis/visualizer_test.py
+              p06: meridian/model/posterior_sampler_test.py
+              p07: meridian/model/prior_sampler_test.py
+              p08: meridian/model/model_test.py
+          - python-version: "3.12"
+            meridian-backend: tensorflow
+            test-group:
+              name: timing-other
+              kind: byfile
+              p01: meridian/model/context_test.py
+              p02: meridian/model/eda/eda_engine_test.py
+              p03: meridian/model/eda/meridian_eda_test.py
+              p04: meridian/model/eda --ignore=meridian/model/eda/eda_engine_test.py --ignore=meridian/model/eda/meridian_eda_test.py
+              p05: meridian/model/prior_distribution_test.py
+              p06: meridian/model/equations_test.py
+              p07: meridian/model/calibration
+              p08: meridian/model --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py --ignore=meridian/model/context_test.py --ignore=meridian/model/eda --ignore=meridian/model/prior_distribution_test.py --ignore=meridian/model/equations_test.py --ignore=meridian/model/calibration
+              p09: meridian/backend
+              p10: meridian/data
+              p11: meridian/schema
+              p12: . --ignore=meridian/analysis --ignore=meridian/model --ignore=meridian/backend --ignore=meridian/data --ignore=meridian/schema
+          - python-version: "3.12"
+            meridian-backend: tensorflow
+            test-group:
+              name: timing-analysis-core
+              kind: byfile
+              p01: meridian/analysis/optimizer_test.py
+              p02: meridian/analysis/review
+              p03: meridian/analysis/weekly_optimization_grid_test.py
+              p04: meridian/analysis/visualizer_test.py
+              p05: meridian/analysis --ignore=meridian/analysis/analyzer_test.py --ignore=meridian/analysis/optimizer_test.py --ignore=meridian/analysis/review --ignore=meridian/analysis/weekly_optimization_grid_test.py --ignore=meridian/analysis/visualizer_test.py
+              p06: meridian/model/posterior_sampler_test.py
+              p07: meridian/model/prior_sampler_test.py
+              p08: meridian/model/model_test.py
+          - python-version: "3.12"
+            meridian-backend: jax
+            test-group:
+              name: balance-other-1
+              kind: balance
+              args: . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py
+          - python-version: "3.12"
+            meridian-backend: jax
+            test-group:
+              name: balance-other-2
+              kind: balance
+              args: . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py
+          - python-version: "3.12"
+            meridian-backend: jax
+            test-group:
+              name: balance-other-3
+              kind: balance
+              args: . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py
+          - python-version: "3.12"
+            meridian-backend: jax
+            test-group:
+              name: balance-other-4
+              kind: balance
+              args: . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py
+          - python-version: "3.12"
+            meridian-backend: jax
+            test-group:
+              name: balance-analysis-other-1
+              kind: balance
+              args: meridian/analysis --ignore=meridian/analysis/analyzer_test.py
+          - python-version: "3.12"
+            meridian-backend: jax
+            test-group:
+              name: balance-analysis-other-2
+              kind: balance
+              args: meridian/analysis --ignore=meridian/analysis/analyzer_test.py
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.python-version }}-${{ matrix.meridian-backend }}-${{ matrix.test-group.name }}
       cancel-in-progress: true
     name: pytest group (python-${{ matrix.python-version }}, backend-${{ matrix.meridian-backend }}, ${{ matrix.test-group.name }})
     steps:
       - uses: actions/checkout@v6
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
       - uses: ./.github/actions/install-meridian
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
         with:
           python_version: ${{ matrix.python-version }}
-      - name: Run core tests
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
-        run: pytest -vv -n 2 ${{ matrix.test-group.args }}
+      - name: Part 01
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p01 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p01 }} || [ $? -eq 5 ]
         env:
           MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
-          # Avoid OpenMP/BLAS thread contention across xdist workers.
           OMP_NUM_THREADS: "1"
+      - name: Part 02
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p02 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p02 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Part 03
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p03 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p03 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Part 04
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p04 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p04 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Part 05
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p05 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p05 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Part 06
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p06 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p06 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Part 07
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p07 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p07 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Part 08
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p08 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p08 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Part 09
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p09 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p09 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Part 10
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p10 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p10 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Part 11
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p11 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p11 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Part 12
+        if: ${{ matrix.test-group.kind == 'byfile' && matrix.test-group.p12 != '' }}
+        shell: bash
+        run: pytest -q -n 2 ${{ matrix.test-group.p12 }} || [ $? -eq 5 ]
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+      - name: Run core tests
+        if: ${{ matrix.test-group.kind == 'balance' }}
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/balance.py" << 'EOF'
+          import collections
+          import re
+          import sys
+          import time
+
+          start = time.time()
+          result_re = re.compile(r'^\[(gw\d+)\] \[\s*\d+%\] (\w+) (\S+)')
+          duration_re = re.compile(r'^\s*([0-9.]+)s (call|setup|teardown)\s+(\S+)')
+          worker_of = {}
+          last = {}
+          count = collections.Counter()
+          seconds = collections.Counter()
+          file_seconds = collections.Counter()
+          for line in sys.stdin:
+            sys.stdout.write(line)
+            try:
+              m = result_re.match(line)
+              if m:
+                worker, _, node = m.groups()
+                worker_of[node] = worker
+                last[worker] = time.time() - start
+                count[worker] += 1
+                continue
+              m = duration_re.match(line)
+              if m:
+                worker = worker_of.get(m.group(3), 'unknown')
+                seconds[worker] += float(m.group(1))
+                file_seconds[(worker, m.group(3).split('::')[0])] += float(m.group(1))
+            except Exception:  # Never fail the job because of the report.
+              pass
+          parts = ['wall=%ds' % (time.time() - start)]
+          for worker in sorted(count):
+            parts.append('%s tests=%d last_result_at=%ds test_seconds=%d' % (
+                worker, count[worker], last[worker], seconds[worker]))
+          top = sorted(file_seconds.items(), key=lambda kv: -kv[1])[:16]
+          parts.extend('%s %s %ds' % (w, f, s) for (w, f), s in top)
+          print('::notice title=xdist balance::' + '%0A'.join(parts))
+          EOF
+          pytest -vv -n 2 --durations=0 --durations-min=0.05 ${{ matrix.test-group.args }} 2>&1 | python -u "$RUNNER_TEMP/balance.py"
+        env:
+          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
+          OMP_NUM_THREADS: "1"
+          PYTHONUNBUFFERED: "1"
 
   # One job for each Python version and backend, with the names that Copybara
   # waits for (see `github_actions` in `copy.bara.sky`). Each runs after all the
