@@ -116,12 +116,38 @@ jobs:
           # Avoid OpenMP/BLAS thread contention across xdist workers.
           OMP_NUM_THREADS: "1"
 
-  # One job for each Python version and backend, with the names that Copybara
-  # waits for (see `github_actions` in `copy.bara.sky`). Each runs after all the
-  # test groups, even if some failed. GitHub gives one result for the whole
-  # `pytest-group` matrix, so each passes only if every test group of every
-  # Python version and backend passed. With `#skip-pytest`, the group jobs still
-  # run and pass; only their steps are skipped.
+  # The job that Copybara waits for (see `_GITHUB_CHECK_RUNS` in
+  # `copy.bara.sky`). It reports the result of all the test groups without
+  # waiting for a runner when they pass. GitHub gives one result for the whole
+  # `pytest-group` matrix, which is `success` only if every test group of every
+  # Python version and backend passed. In that case GitHub skips this job as
+  # soon as the last test group ends, and Copybara counts "skipped" as a pass
+  # for this job, and only for this job. Otherwise the job runs and fails. With
+  # `#skip-pytest`, the group jobs still run and pass; only their steps are
+  # skipped.
+  #
+  # Don't rename this job or change its `if` without reading the comment on
+  # `_GITHUB_CHECK_RUNS` in `copy.bara.sky`. The test groups, Python versions
+  # and backends above can change freely.
+  pytest-groups-failed:
+    name: Report failed pytest groups
+    needs: pytest-group
+    # Keep `always()`. Without it, GitHub also skips this job when a test group
+    # fails or is cancelled, and Copybara would count that as a pass.
+    if: ${{ always() && needs.pytest-group.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report the test groups that did not pass
+        run: |
+          echo "Not every test group passed (${{ needs.pytest-group.result }}). See the pytest group jobs."
+          exit 1
+
+  # One job for each Python version and backend. Copybara used to wait for
+  # these; it now waits for the job above, which needs no runner when the tests
+  # pass. They stay until changes exported before the switch have landed. Each
+  # runs after all the test groups, even if some failed, and passes only if
+  # every test group of every Python version and backend passed.
   pytest:
     needs: pytest-group
     if: ${{ !cancelled() }}
