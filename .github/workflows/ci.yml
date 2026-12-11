@@ -85,7 +85,7 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
         meridian-backend: ["tensorflow", "jax"]
         # Split the suite into roughly equal-runtime groups so no single job
-        # dominates wall time.
+        # dominates the wall time.
         test-group:
           - name: analyzer
             args: meridian/analysis/analyzer_test.py
