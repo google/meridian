@@ -139,3 +139,20 @@ jobs:
             echo "Not every test group passed (${{ needs.pytest-group.result }}). See the pytest group jobs."
             exit 1
           fi
+
+  # Fails when `#skip-pytest` skipped the tests, so that the run as a whole is
+  # not a pass. Copybara does not wait for this job, so the change can still be
+  # submitted. But Copybara reuses the result of an earlier run for unchanged
+  # files only if the whole run passed (see `allow_empty_diff` in
+  # `copy.bara.sky`), so a run that skipped the tests is never reused: the next
+  # presubmit pushes again and CI reads the new commit message.
+  pytest-skipped:
+    name: Tests skipped by commit message
+    if: ${{ contains(github.event.head_commit.message, '#skip-pytest') && github.ref != 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report that no tests ran
+        run: |
+          echo "The commit message has #skip-pytest, so no tests ran."
+          exit 1
