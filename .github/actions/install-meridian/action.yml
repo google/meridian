@@ -19,8 +19,10 @@ runs:
         cache: pip
         cache-dependency-path: '**/pyproject.toml'
     - shell: bash
+      # Install both packages in one pip call, so that pip picks the versions
+      # once. Installing `proto` on its own first pulls in the newest
+      # TensorFlow, which the second call then has to replace.
       run: |
-        pip install -e proto --config-settings editable_mode=strict
-        pip install -e .${{ inputs.extras }} --config-settings editable_mode=strict
+        pip install -e proto -e .${{ inputs.extras }} --config-settings editable_mode=strict
         pip freeze
 
