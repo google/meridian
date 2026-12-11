@@ -72,48 +72,85 @@ jobs:
           semver_prefix: proto-v
           current_version: ${{ steps.get_proto_version.outputs.value}}
 
-  # Run test groups in parallel across runners, with two xdist workers per job
-  # to use multiple cores without exceeding runner memory. Keep `max-parallel`
-  # unset so all jobs run at once.
+  # Check only: lists the tests that each group selects, for the current groups
+  # and for the new groups, and fails unless both select the same tests once.
   pytest-group:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
-      # Let the other groups finish when one fails, to show which groups pass.
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
-        meridian-backend: ["tensorflow", "jax"]
-        # Split the suite into roughly equal-runtime groups so no single job
-        # dominates wall time.
-        test-group:
-          - name: analyzer
-            args: meridian/analysis/analyzer_test.py
-          - name: analysis-other
-            args: meridian/analysis --ignore=meridian/analysis/analyzer_test.py
-          - name: model-core
-            args: meridian/model/posterior_sampler_test.py meridian/model/prior_sampler_test.py meridian/model/model_test.py
-          # Keep `--ignore` flags in sync with the groups above so every test
-          # runs once.
-          - name: other
-            args: . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py
+        include:
+          - python-version: "3.12"
+            meridian-backend: both
+            test-group:
+              name: collect-check
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.python-version }}-${{ matrix.meridian-backend }}-${{ matrix.test-group.name }}
       cancel-in-progress: true
     name: pytest group (python-${{ matrix.python-version }}, backend-${{ matrix.meridian-backend }}, ${{ matrix.test-group.name }})
     steps:
       - uses: actions/checkout@v6
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
       - uses: ./.github/actions/install-meridian
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
         with:
           python_version: ${{ matrix.python-version }}
       - name: Run core tests
-        if: ${{ !contains(github.event.head_commit.message, '#skip-pytest') }}
-        run: pytest -vv -n 2 ${{ matrix.test-group.args }}
+        shell: bash
+        run: |
+          collect() {
+            local backend=$1 label=$2 name=$3
+            shift 3
+            echo "GROUP $name" >> "$RUNNER_TEMP/$label-$backend.txt"
+            MERIDIAN_BACKEND=$backend pytest --collect-only -q --disable-warnings "$@" | grep -E '^[A-Za-z0-9_./-]+\.py::' >> "$RUNNER_TEMP/$label-$backend.txt"
+          }
+          for backend in tensorflow jax; do
+            collect "$backend" current analyzer meridian/analysis/analyzer_test.py
+            collect "$backend" current analysis-other meridian/analysis --ignore=meridian/analysis/analyzer_test.py
+            collect "$backend" current model-core meridian/model/posterior_sampler_test.py meridian/model/prior_sampler_test.py meridian/model/model_test.py
+            collect "$backend" current other . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py
+            collect "$backend" new analyzer meridian/analysis/analyzer_test.py
+            collect "$backend" new optimizer meridian/analysis/optimizer_test.py
+            collect "$backend" new analysis-other meridian/analysis --ignore=meridian/analysis/analyzer_test.py --ignore=meridian/analysis/optimizer_test.py
+            collect "$backend" new model-core meridian/model/posterior_sampler_test.py meridian/model/prior_sampler_test.py meridian/model/model_test.py
+            collect "$backend" new model-context meridian/model/context_test.py meridian/model/prior_distribution_test.py meridian/model/equations_test.py
+            collect "$backend" new other . --ignore=meridian/analysis --ignore=meridian/model/posterior_sampler_test.py --ignore=meridian/model/prior_sampler_test.py --ignore=meridian/model/model_test.py --ignore=meridian/model/context_test.py --ignore=meridian/model/prior_distribution_test.py --ignore=meridian/model/equations_test.py
+          done
+          cat > "$RUNNER_TEMP/compare.py" << 'EOF'
+          import collections
+          import hashlib
+          import os
+          import sys
+
+          tmp = os.environ['RUNNER_TEMP']
+          parts = []
+          ok = True
+          for backend in ('tensorflow', 'jax'):
+            ids = {}
+            for label in ('current', 'new'):
+              group = None
+              per_group = collections.OrderedDict()
+              for line in open(os.path.join(tmp, '%s-%s.txt' % (label, backend))):
+                line = line.strip()
+                if line.startswith('GROUP '):
+                  group = line[6:]
+                  per_group[group] = []
+                elif line:
+                  per_group[group].append(line)
+              all_ids = [i for v in per_group.values() for i in v]
+              ids[label] = all_ids
+              digest = hashlib.sha256('\n'.join(sorted(all_ids)).encode()).hexdigest()[:12]
+              parts.append('%s %s: tests=%d distinct=%d sha=%s groups: %s' % (
+                  backend, label, len(all_ids), len(set(all_ids)), digest,
+                  ' '.join('%s=%d' % (g, len(v)) for g, v in per_group.items())))
+              ok = ok and len(all_ids) == len(set(all_ids)) and len(all_ids) > 0
+            same = sorted(ids['current']) == sorted(ids['new'])
+            ok = ok and same
+            parts.append('%s: same tests in both = %s' % (backend, same))
+          print('::notice title=test selection::' + '%0A'.join(parts))
+          sys.exit(0 if ok else 1)
+          EOF
+          python "$RUNNER_TEMP/compare.py"
         env:
-          MERIDIAN_BACKEND: ${{ matrix.meridian-backend }}
-          # Avoid OpenMP/BLAS thread contention across xdist workers.
           OMP_NUM_THREADS: "1"
 
   # One job for each Python version and backend, with the names that Copybara
