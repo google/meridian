@@ -5676,5 +5676,8 @@ class CompileChangepointsTest(parameterized.TestCase):
       self._compile(changepoints_spec)
 
 
+_BENCH_NOOP = 9102
+
+
 if __name__ == "__main__":
   absltest.main()
