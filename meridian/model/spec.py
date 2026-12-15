@@ -455,10 +455,10 @@ class ModelSpec:
       that covers only some time periods of a channel with changepoints is not
       supported: building the model raises an error. Two-stage (full-funnel)
       models (`AnalyzerFullFunnel` in the full-funnel demo notebook) are not
-      supported. `WeeklyOptimizationGrid`, `BudgetOptimizationProcessor`,
-      `ReachFrequencyOptimizationProcessor`, and budget optimization in the
-      scenario planner's `MmmUiProtoGenerator` raise `NotImplementedError` for
-      a model with changepoints. Use
+      supported. `WeeklyOptimizationGrid`, `MultiModelBudgetOptimizer`,
+      `BudgetOptimizationProcessor`, `ReachFrequencyOptimizationProcessor`, and
+      budget optimization in the scenario planner's `MmmUiProtoGenerator` raise
+      `NotImplementedError` for a model with changepoints. Use
       `BudgetOptimizer.optimize(changepoint_effect=...)` instead. Default:
       `None`, which means no time-varying effects.
     changepoint_media_effects_dist: A string to specify the distribution of the

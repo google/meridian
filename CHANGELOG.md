@@ -23,6 +23,15 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-15
+
+*   Add `MultiModelBudgetOptimizer` in `meridian.analysis.multi_model_optimizer`
+    to plan one budget across fitted models whose spend doesn't overlap, such as
+    one model per country. It sums the models' weekly optimization grids by
+    channel, optimizes the combined budget for any date range, and splits each
+    channel's optimized spend back to the models by their historical share of
+    the channel's spend. `combine_weekly_grids()` combines prebuilt
+    `WeeklyOptimizationGrid`s without the models.
 *   Add time-varying media effects via `ModelSpec.changepoints` (for example,
     `ModelSpec(changepoints={'TV': ['2024-12-30']})`) to estimate separate
     effects per time interval for paid media and reach-and-frequency channels,
@@ -929,4 +938,5 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 [2.2.0]: https://github.com/google/meridian/releases/tag/v2.2.0
 [2.2.1]: https://github.com/google/meridian/releases/tag/v2.2.1
 [2.2.2]: https://github.com/google/meridian/releases/tag/v2.2.2
-[Unreleased]: https://github.com/google/meridian/compare/v2.2.2...HEAD
+[2.3.0]: https://github.com/google/meridian/releases/tag/v2.3.0
+[Unreleased]: https://github.com/google/meridian/compare/v2.3.0...HEAD
