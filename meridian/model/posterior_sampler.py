@@ -448,7 +448,7 @@ def _sample_time_varying_latents(
     changepoint_info = model_context._media_changepoint_info
   if changepoint_info is None:
     return None
-  prior = model_context._changepoint_prior_broadcast
+  prior = model_context.prior_broadcast
   # pylint: enable=protected-access
   zeta = yield prior.zeta_rf if is_rf else prior.zeta_m
   varphi = yield changepoints.interval_adjustments_distribution(

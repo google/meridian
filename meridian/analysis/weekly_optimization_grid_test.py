@@ -168,7 +168,7 @@ class WeeklyOptimizationGridTest(parameterized.TestCase):
     assert data.media_channel is not None
     model_context = context.ModelContext(
         input_data=data,
-        model_spec=spec._ModelSpecWithChangepoints(  # pylint: disable=protected-access
+        model_spec=spec.ModelSpec(
             changepoints={
                 str(data.media_channel.values[0]): [
                     data.time_coordinates.all_dates[2]
@@ -180,7 +180,7 @@ class WeeklyOptimizationGridTest(parameterized.TestCase):
         NotImplementedError,
         '`WeeklyOptimizationGrid` does not support models with `changepoints`'
         ' yet: its results would not reflect the time-varying effects. Use'
-        ' `BudgetOptimizer.optimize` instead.',
+        ' `BudgetOptimizer.optimize(changepoint_effect=...)` instead.',
     ):
       weekly_optimization_grid.WeeklyOptimizationGrid.create(
           analyzer.Analyzer(

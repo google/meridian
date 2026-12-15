@@ -2364,11 +2364,11 @@ class ChangepointsRoundTripTest(absltest.TestCase):
     cls.channel = str(_INPUT_DATA.media_channel.values[0])
     cls.original = model.Meridian(
         input_data=_INPUT_DATA,
-        model_spec=spec._ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={cls.channel: [dates[20], dates[35]]},
             changepoint_media_prior_type=constants.TREATMENT_PRIOR_TYPE_MROI,
             changepoint_media_effects_dist=constants.MEDIA_EFFECTS_NORMAL,
-            prior=prior_distribution._PriorDistributionWithChangepoints(
+            prior=prior_distribution.PriorDistribution(
                 zeta_m=backend.tfd.HalfNormal(
                     backend.np_float_dtype(0.3), name=constants.ZETA_M
                 )
@@ -2383,9 +2383,7 @@ class ChangepointsRoundTripTest(absltest.TestCase):
 
   def test_the_changepoint_settings_survive(self):
     loaded_spec = self.loaded.model_spec
-    assert isinstance(loaded_spec, spec._ModelSpecWithChangepoints)
     original_spec = self.original.model_spec
-    assert isinstance(original_spec, spec._ModelSpecWithChangepoints)
     for field in (
         'changepoints',
         'changepoint_media_prior_type',
@@ -2405,9 +2403,6 @@ class ChangepointsRoundTripTest(absltest.TestCase):
 
   def test_the_time_varying_priors_survive(self):
     prior = self.loaded.model_spec.prior
-    assert isinstance(
-        prior, prior_distribution._PriorDistributionWithChangepoints
-    )
     self.assertAlmostEqual(float(prior.zeta_m.scale), 0.3)
     self.assertAlmostEqual(float(prior.zeta_rf.scale), 0.5)
 
@@ -2420,39 +2415,48 @@ class ChangepointsRoundTripTest(absltest.TestCase):
   def test_the_default_time_varying_priors_are_saved(self):
     original = model.Meridian(
         input_data=_INPUT_DATA,
-        model_spec=spec._ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={
                 self.channel: [_INPUT_DATA.time_coordinates.all_dates[20]]
             }
         ),
     )
     meridian_serde = serde.MeridianSerde()
+    serialized = meridian_serde.serialize(original)
+    unpacked_model = meridian_pb.MeridianModel()
+    serialized.model.Unpack(unpacked_model)
 
-    loaded = meridian_serde.deserialize(meridian_serde.serialize(original))
-
-    # A plain `PriorDistribution` would mean the defaults weren't saved.
-    prior = loaded.model_spec.prior
-    assert isinstance(
-        prior, prior_distribution._PriorDistributionWithChangepoints
-    )
+    # They are saved even though they are the defaults.
+    priors = unpacked_model.prior_tfp_distributions
+    self.assertTrue(priors.HasField(constants.ZETA_M))
+    self.assertTrue(priors.HasField(constants.ZETA_RF))
+    prior = meridian_serde.deserialize(serialized).model_spec.prior
     self.assertAlmostEqual(float(prior.zeta_m.scale), 0.5)
     self.assertAlmostEqual(float(prior.zeta_rf.scale), 0.5)
 
   def test_a_model_without_changepoints_saves_no_time_varying_priors(self):
-    mmm = model.Meridian(
-        input_data=_INPUT_DATA,
-        model_spec=spec.ModelSpec(
-            prior=prior_distribution._PriorDistributionWithChangepoints()
-        ),
-    )
-    unpacked_model = meridian_pb.MeridianModel()
+    def priors_proto(prior):
+      mmm = model.Meridian(
+          input_data=_INPUT_DATA, model_spec=spec.ModelSpec(prior=prior)
+      )
+      unpacked_model = meridian_pb.MeridianModel()
+      serde.MeridianSerde().serialize(mmm).model.Unpack(unpacked_model)
+      return unpacked_model.prior_tfp_distributions
 
-    serde.MeridianSerde().serialize(mmm).model.Unpack(unpacked_model)
-
-    priors = unpacked_model.prior_tfp_distributions
-    self.assertTrue(priors.HasField(constants.BETA_M))
-    self.assertFalse(priors.HasField(constants.ZETA_M))
-    self.assertFalse(priors.HasField(constants.ZETA_RF))
+    default = priors_proto(prior_distribution.PriorDistribution())
+    self.assertTrue(default.HasField(constants.BETA_M))
+    self.assertFalse(default.HasField(constants.ZETA_M))
+    self.assertFalse(default.HasField(constants.ZETA_RF))
+    # Custom ones aren't saved either: the model doesn't use them.
+    with self.assertWarnsRegex(UserWarning, 'priors are ignored'):
+      custom = priors_proto(
+          prior_distribution.PriorDistribution(
+              zeta_m=backend.tfd.HalfNormal(
+                  backend.np_float_dtype(0.3), name=constants.ZETA_M
+              )
+          )
+      )
+    self.assertEqual(custom, default)
 
 
 if __name__ == '__main__':

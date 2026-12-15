@@ -43,11 +43,6 @@ import xarray as xr
 
 mock = absltest.mock
 
-# TODO: Use `spec.ModelSpec` once `changepoints` moves there.
-_ModelSpecWithChangepoints = (
-    spec._ModelSpecWithChangepoints  # pylint: disable=protected-access
-)
-
 _TEST_DATA_DIR = os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "model", "test_data"
 )
@@ -491,7 +486,7 @@ class ModelDiagnosticsMixedPriorTypesTest(parameterized.TestCase):
     cls.meridian = _sample_prior_as_posterior(
         model.Meridian(
             input_data=cls.input_data,
-            model_spec=_ModelSpecWithChangepoints(
+            model_spec=spec.ModelSpec(
                 # Each channel gets its own date, since the model warns about
                 # changepoints that two channels share.
                 changepoints={
@@ -599,7 +594,7 @@ class ModelDiagnosticsMixedPriorTypesTest(parameterized.TestCase):
     meridian = _sample_prior_as_posterior(
         model.Meridian(
             input_data=self.input_data,
-            model_spec=_ModelSpecWithChangepoints(
+            model_spec=spec.ModelSpec(
                 changepoints={self.media_channels[0]: [self.dates[4]]},
                 knots=1,
                 changepoint_media_prior_type=c.TREATMENT_PRIOR_TYPE_COEFFICIENT,
@@ -651,7 +646,7 @@ class ModelDiagnosticsMixedPriorTypesTest(parameterized.TestCase):
     meridian = _sample_prior_as_posterior(
         model.Meridian(
             input_data=self.input_data,
-            model_spec=_ModelSpecWithChangepoints(
+            model_spec=spec.ModelSpec(
                 changepoints={self.media_channels[0]: [self.dates[4]]},
                 knots=1,
             ),
@@ -4005,7 +4000,7 @@ class MediaSummaryRoiOverTimeTest(absltest.TestCase):
         self.meridian, selected_times=["2024-01-08"]
     )
 
-    chart = media_summary._plot_roi_over_time()
+    chart = media_summary.plot_roi_over_time()
 
     self.assertIsInstance(chart, alt.FacetChart)
     data = chart.data
@@ -4041,7 +4036,7 @@ class MediaSummaryRoiOverTimeTest(absltest.TestCase):
     self.meridian.model_context.input_data.revenue_per_kpi = None
     media_summary = visualizer.MediaSummary(self.meridian, confidence_level=0.8)
 
-    chart = media_summary._plot_roi_over_time()
+    chart = media_summary.plot_roi_over_time()
 
     self.roi_by_interval.assert_called_once_with(
         mock.ANY, use_kpi=True, confidence_level=0.8

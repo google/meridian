@@ -2618,15 +2618,13 @@ class MediaSummary:
         c.CPIK, summary_text.CPIK_LABEL, title, include_ci=include_ci
     )
 
-  # TODO: Make it public when time-varying media effects are
-  # released.
-  def _plot_roi_over_time(self) -> alt.FacetChart:
+  def plot_roi_over_time(self) -> alt.FacetChart:
     """Plots the ROI of each time interval, by channel.
 
     There is one subplot for each paid media and RF channel with changepoints,
     in the model's channel order, and the subplots share the time axis. A
-    channel's changepoints partition the training period into time intervals;
-    each flat step shows the time interval's ROI and shaded credible interval,
+    channel's changepoints partition the training period into time intervals.
+    Each flat step shows the time interval's ROI and shaded credible interval,
     from its first time period to the end of its last, with vertical lines
     connecting consecutive steps at changepoints. An interval without spend has
     no ROI and is left blank, and a channel without spend in any interval has an
@@ -2635,6 +2633,10 @@ class MediaSummary:
 
     Returns:
       An Altair plot of the ROI of each changepoint-defined time interval.
+
+    Raises:
+      ValueError: If the model has no changepoints (see
+        `ModelSpec.changepoints`).
     """
     ci = int(self._confidence_level * 100)
     return _changepoint_plots.plot_interval_metric(

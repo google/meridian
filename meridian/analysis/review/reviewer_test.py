@@ -1900,13 +1900,6 @@ def _roi_prior() -> backend.tfd.Distribution:
   )
 
 
-# TODO: Use `model_spec_module.ModelSpec` once `changepoints` moves
-# there.
-_ModelSpecWithChangepoints = (
-    model_spec_module._ModelSpecWithChangepoints  # pylint: disable=protected-access
-)
-
-
 class CalibrationWithoutRoiPriorTest(parameterized.TestCase):
   """Tests the calibration summary of channels that don't use their ROI prior."""
 
@@ -1969,7 +1962,7 @@ class CalibrationWithoutRoiPriorTest(parameterized.TestCase):
     # doesn't use its calibrated ROI prior.
     dates = self._input_data.time.values.tolist()
     review = self._reviewer(
-        _ModelSpecWithChangepoints(
+        model_spec_module.ModelSpec(
             prior=self._prior,
             changepoints={self._media[0]: [dates[4]]},
             knots=1,

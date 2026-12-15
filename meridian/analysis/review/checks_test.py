@@ -37,10 +37,6 @@ from meridian.model import transformers
 import numpy as np
 import xarray as xr
 
-_ModelSpecWithChangepoints = (
-    spec._ModelSpecWithChangepoints  # pylint: disable=protected-access
-)
-
 # Models where only some paid channels have an ROI prior, or where every channel
 # of a type has changepoints. The paid channels are numbered with the three
 # media channels first, then the two RF channels.
@@ -3034,7 +3030,7 @@ class ROIChecksWithChangepointsTest(parameterized.TestCase):
     dates = self._input_data.time_coordinates.all_dates
     return context.ModelContext(
         input_data=self._input_data,
-        model_spec=_ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             # Each channel gets its own date, since the model warns about
             # changepoints that two channels share.
             changepoints={
@@ -3489,7 +3485,7 @@ class ROIChecksWithChangepointsTest(parameterized.TestCase):
     )
     model_context = context.ModelContext(
         input_data=national_data,
-        model_spec=_ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={media_names[0]: [dates[5]]},
             prior=prior,
             knots=1,

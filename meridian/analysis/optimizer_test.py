@@ -25,6 +25,7 @@ The unit tests generally follow this procedure:
 from collections.abc import Mapping, Sequence
 import dataclasses
 import datetime
+import inspect
 import math
 import os
 import re
@@ -2864,7 +2865,7 @@ class OptimizerAlgorithmTest(parameterized.TestCase):
         'use_optimal_frequency': True,
         'max_frequency': None,
         'batch_size': 100,
-        '_changepoint_effect': None,
+        'changepoint_effect': None,
     }
     default_optimization_args.update(optimize_args)
 
@@ -2948,7 +2949,7 @@ class OptimizerAlgorithmTest(parameterized.TestCase):
         'use_optimal_frequency': True,
         'max_frequency': None,
         'batch_size': 100,
-        '_changepoint_effect': None,
+        'changepoint_effect': None,
     }
     with self.assertWarnsRegex(
         UserWarning,
@@ -6737,7 +6738,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
     # 3 and 7. Media channel 1 has none.
     cls.mmm = model.Meridian(
         input_data=cls.data,
-        model_spec=spec._ModelSpecWithChangepoints(
+        model_spec=spec.ModelSpec(
             changepoints={
                 str(cls.data.media_channel.values[0]): [cls.dates[5]],
                 str(cls.data.rf_channel.values[0]): [
@@ -6783,7 +6784,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
         results = self.optimizer.optimize(
             use_posterior=False,
             use_optimal_frequency=False,
-            _changepoint_effect=effect,
+            changepoint_effect=effect,
         )
       self._results_by_effect[key] = results
     return self._results_by_effect[key]
@@ -6805,7 +6806,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
       self._grids_by_effect[effect] = self.optimizer.create_optimization_grid(
           use_posterior=False,
           use_optimal_frequency=False,
-          _changepoint_effect=effect,
+          changepoint_effect=effect,
       )
     return self._grids_by_effect[effect]
 
@@ -6827,7 +6828,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
 
   def test_optimize_uses_the_latest_interval_by_default(self):
     self.assertEqual(
-        self._results(None).optimization_grid._changepoint_effect,
+        self._results(None).optimization_grid.changepoint_effect,
         changepoint_effects.Latest(),
     )
     backend_test_utils.assert_allclose(
@@ -6895,7 +6896,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
     )
     latest = self._incremental_outcome(changepoint_effects.Latest())
     self.assertEqual(
-        self._results(self._mapping()).optimization_grid._changepoint_effect,
+        self._results(self._mapping()).optimization_grid.changepoint_effect,
         self._mapping(),
     )
     # Media channel 1 has no changepoints, so it matches both.
@@ -6921,9 +6922,9 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
           use_posterior=False,
           use_optimal_frequency=False,
           optimization_grid=grid,
-          _changepoint_effect=other,
+          changepoint_effect=other,
       )
-    self.assertEqual(results.optimization_grid._changepoint_effect, other)
+    self.assertEqual(results.optimization_grid.changepoint_effect, other)
 
   def test_grid_with_an_equal_mapping_is_reused(self):
     grid = self._results(self._mapping()).optimization_grid
@@ -6939,7 +6940,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
           use_posterior=False,
           use_optimal_frequency=False,
           optimization_grid=grid,
-          _changepoint_effect=equal,
+          changepoint_effect=equal,
       )
     self.assertIs(results.optimization_grid, grid)
 
@@ -6954,7 +6955,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
     ):
       self.optimizer.optimize(
           use_posterior=False,
-          _changepoint_effect={
+          changepoint_effect={
               media_1: changepoint_effects.Interval(date=self.dates[2])
           },
       )
@@ -6977,7 +6978,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
     ):
       self.optimizer.create_optimization_grid(
           use_posterior=False,
-          _changepoint_effect=effect,
+          changepoint_effect=effect,
       )
 
   def test_mapping_with_a_date_after_the_training_data_raises(self):
@@ -6993,7 +6994,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
     ):
       self.optimizer.create_optimization_grid(
           use_posterior=False,
-          _changepoint_effect={
+          changepoint_effect={
               self.rf_channel: changepoint_effects.Interval(date='2100-01-04')
           },
       )
@@ -7103,7 +7104,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
       self.optimizer.optimize(
           use_posterior=False,
           new_data=self._future_data(),
-          _changepoint_effect=changepoint_effects.History(),
+          changepoint_effect=changepoint_effects.History(),
       )
 
   def test_optimal_frequency_uses_the_effect(self):
@@ -7124,7 +7125,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
         )
     )
     grid = self.optimizer.create_optimization_grid(
-        use_posterior=False, _changepoint_effect=effect
+        use_posterior=False, changepoint_effect=effect
     )
     self.assertEqual(effects_used, [effect])
     with self.analyzer._use_changepoint_effect(effect):
@@ -7133,7 +7134,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
 
   def test_grid_with_another_effect_is_rebuilt(self):
     grid = self._grid(changepoint_effects.History())
-    self.assertEqual(grid._changepoint_effect, changepoint_effects.History())
+    self.assertEqual(grid.changepoint_effect, changepoint_effects.History())
     with self.assertWarnsRegex(
         UserWarning,
         'Given optimization grid was created with `changepoint_effect` ='
@@ -7147,7 +7148,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
           optimization_grid=grid,
       )
     self.assertEqual(
-        results.optimization_grid._changepoint_effect,
+        results.optimization_grid.changepoint_effect,
         changepoint_effects.Latest(),
     )
 
@@ -7159,7 +7160,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
           use_posterior=False,
           use_optimal_frequency=False,
           optimization_grid=grid,
-          _changepoint_effect=changepoint_effects.History(),
+          changepoint_effect=changepoint_effects.History(),
       )
     self.assertIs(results.optimization_grid, grid)
 
@@ -7182,13 +7183,23 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
         )
     )
 
+  def test_changepoint_effect_is_keyword_only(self):
+    for method in (
+        optimizer.BudgetOptimizer.optimize,
+        optimizer.BudgetOptimizer.create_optimization_grid,
+    ):
+      param = inspect.signature(method).parameters['changepoint_effect']
+      self.assertEqual(param.kind, inspect.Parameter.KEYWORD_ONLY)
+      self.assertIsNone(param.default)
+
   def test_non_effect_raises(self):
     with self.assertRaisesRegex(
         TypeError, r'Did you mean `changepoint_effects.Latest\(\)`\?'
     ):
+      # Intentionally pass a string to verify runtime validation.
       self.optimizer.optimize(
           use_posterior=False,
-          _changepoint_effect='latest',  # pyrefly: ignore[bad-argument-type]
+          changepoint_effect='latest',  # pyrefly: ignore[bad-argument-type]
       )
 
   def test_interval_after_the_training_data_raises(self):
@@ -7199,7 +7210,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
     ):
       self.optimizer.optimize(
           use_posterior=False,
-          _changepoint_effect=changepoint_effects.Interval(date='2100-01-04'),
+          changepoint_effect=changepoint_effects.Interval(date='2100-01-04'),
       )
 
   def test_model_without_changepoints_ignores_the_effect(self):
@@ -7214,7 +7225,7 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
     default = budget_optimizer.optimize(
         use_posterior=False, use_optimal_frequency=False
     )
-    self.assertIsNone(default.optimization_grid._changepoint_effect)
+    self.assertIsNone(default.optimization_grid.changepoint_effect)
     # Neither the channel nor the date of the mapping is checked.
     for effect in (
         changepoint_effects.History(),
@@ -7224,9 +7235,9 @@ class BudgetOptimizerChangepointsTest(backend_test_utils.MeridianTestCase):
         results = budget_optimizer.optimize(
             use_posterior=False,
             use_optimal_frequency=False,
-            _changepoint_effect=effect,
+            changepoint_effect=effect,
         )
-        self.assertIsNone(results.optimization_grid._changepoint_effect)
+        self.assertIsNone(results.optimization_grid.changepoint_effect)
         np.testing.assert_array_equal(
             default.optimized_data.incremental_outcome.values,
             results.optimized_data.incremental_outcome.values,
@@ -7237,26 +7248,20 @@ class RaiseIfChangepointsTest(parameterized.TestCase):
   # pylint: disable=protected-access
 
   @parameterized.named_parameters(
-      ('model_spec', spec.ModelSpec),
-      ('no_changepoints', spec._ModelSpecWithChangepoints),
-      (
-          'empty_changepoints',
-          lambda: spec._ModelSpecWithChangepoints(changepoints={}),
-      ),
+      ('no_changepoints', spec.ModelSpec),
+      ('empty_changepoints', lambda: spec.ModelSpec(changepoints={})),
       ('mock', mock.MagicMock),
   )
   def test_model_without_changepoints_does_not_raise(self, make_model_spec):
     optimizer._raise_if_changepoints(make_model_spec(), '`Surface`')
 
   def test_model_with_changepoints_raises(self):
-    model_spec = spec._ModelSpecWithChangepoints(
-        changepoints={'tv': ['2024-01-08']}
-    )
+    model_spec = spec.ModelSpec(changepoints={'tv': ['2024-01-08']})
     with self.assertRaisesWithLiteralMatch(
         NotImplementedError,
         '`Surface` does not support models with `changepoints` yet: its'
         ' results would not reflect the time-varying effects. Use'
-        ' `BudgetOptimizer.optimize` instead.',
+        ' `BudgetOptimizer.optimize(changepoint_effect=...)` instead.',
     ):
       optimizer._raise_if_changepoints(model_spec, '`Surface`')
 

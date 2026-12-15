@@ -4005,12 +4005,6 @@ class ResolvedRandomHoldoutTest(
     self.assertIsNone(self._context(spec.ModelSpec()).resolved_random_holdout)
 
 
-_ModelSpecWithChangepoints = spec._ModelSpecWithChangepoints  # pylint: disable=protected-access
-_PriorDistributionWithChangepoints = (
-    prior_distribution._PriorDistributionWithChangepoints  # pylint: disable=protected-access
-)
-
-
 def _normal_prior() -> backend.tfd.Distribution:
   """A prior that allows negative values."""
   return backend.tfd.Normal(
@@ -4072,12 +4066,8 @@ class ChangepointsTest(
     )
 
   @parameterized.named_parameters(
-      ("model_spec", spec.ModelSpec),
-      ("no_changepoints", _ModelSpecWithChangepoints),
-      (
-          "empty_changepoints",
-          lambda: _ModelSpecWithChangepoints(changepoints={}),
-      ),
+      ("no_changepoints", spec.ModelSpec),
+      ("empty_changepoints", lambda: spec.ModelSpec(changepoints={})),
   )
   def test_model_without_changepoints(
       self, make_model_spec: Callable[[], spec.ModelSpec]
@@ -4101,7 +4091,7 @@ class ChangepointsTest(
 
   def test_changepoint_info_of_media_and_rf_channels(self):
     model_context = self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             changepoints={
                 self.rf[0]: [self.dates[100]],
                 self.media[1]: [str(self.dates[50]), self.dates[10]],
@@ -4127,7 +4117,7 @@ class ChangepointsTest(
 
   def test_inference_data_coords_and_dims(self):
     model_context = self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             changepoints={
                 self.rf[0]: [self.dates[100]],
                 self.media[1]: [self.dates[50], self.dates[10]],
@@ -4189,11 +4179,11 @@ class ChangepointsTest(
         self.rf[0]: [self.dates[50]],
     }
     if attribute == "roi_calibration":
-      model_spec = _ModelSpecWithChangepoints(
+      model_spec = spec.ModelSpec(
           changepoints=changepoints_spec, roi_calibration=calibration
       )
     else:
-      model_spec = _ModelSpecWithChangepoints(
+      model_spec = spec.ModelSpec(
           changepoints=changepoints_spec, rf_roi_calibration=calibration
       )
     with self.assertRaisesRegex(
@@ -4209,7 +4199,7 @@ class ChangepointsTest(
     data = self.input_data_with_media_and_rf
     period = np.ones((len(data.media_time), len(self.media)), dtype=bool)
     period[:10, 1] = False
-    model_spec = _ModelSpecWithChangepoints(
+    model_spec = spec.ModelSpec(
         changepoints={self.media[1]: [self.dates[50]]},
         roi_calibration_period=period,
     )
@@ -4219,7 +4209,7 @@ class ChangepointsTest(
       self._context(model_spec)
 
   def test_roi_calibration_of_other_channels_is_allowed(self):
-    model_spec = _ModelSpecWithChangepoints(
+    model_spec = spec.ModelSpec(
         changepoints={self.media[1]: [self.dates[50]]},
         roi_calibration=self._calibration(self.media[0]),
         # A period that covers every media time period doesn't restrict it.
@@ -4234,7 +4224,7 @@ class ChangepointsTest(
 
   def test_only_media_channels_have_changepoints(self):
     model_context = self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             changepoints={self.media[0]: [self.dates[5]]}
         )
     )
@@ -4244,7 +4234,7 @@ class ChangepointsTest(
   def test_changepoints_are_validated_at_model_build(self):
     with self.assertRaisesRegex(ValueError, "not one of the input data's time"):
       self._context(
-          _ModelSpecWithChangepoints(
+          spec.ModelSpec(
               changepoints={self.media[0]: ["2000-01-03"]}
           )
       )
@@ -4255,14 +4245,14 @@ class ChangepointsTest(
     organic = str(data.organic_media_channel.values[0])
     with self.assertRaisesRegex(ValueError, "organic media or a non-media"):
       self._context(
-          _ModelSpecWithChangepoints(
+          spec.ModelSpec(
               changepoints={organic: [data.time_coordinates.all_dates[5]]}
           ),
           data=data,
       )
 
   def test_prior_broadcast_adds_zeta_priors(self):
-    model_spec = _ModelSpecWithChangepoints(
+    model_spec = spec.ModelSpec(
         changepoints={
             self.media[0]: [self.dates[10]],
             self.media[2]: [self.dates[20]],
@@ -4272,11 +4262,11 @@ class ChangepointsTest(
     broadcast = self._context(model_spec).prior_broadcast
     expected = self._context(spec.ModelSpec()).prior_broadcast
 
-    self.assertIsInstance(broadcast, _PriorDistributionWithChangepoints)
-    assert isinstance(broadcast, _PriorDistributionWithChangepoints)
     self.assertEqual(broadcast.zeta_m.batch_shape, (2,))
     self.assertEqual(broadcast.zeta_rf.batch_shape, (1,))
     for field in dataclasses.fields(prior_distribution.PriorDistribution):
+      if field.name in constants.CHANGEPOINT_PRIOR_PARAMETERS:
+        continue
       self.assertTrue(
           prior_distribution.distributions_are_equal(
               getattr(broadcast, field.name), getattr(expected, field.name)
@@ -4284,46 +4274,143 @@ class ChangepointsTest(
           msg=field.name,
       )
 
-  def test_prior_with_changepoints_is_ignored_without_changepoints(self):
-    model_spec = _ModelSpecWithChangepoints(
-        prior=_PriorDistributionWithChangepoints()
+  def test_prior_broadcast_keeps_zeta_priors_without_changepoints(self):
+    model_spec = spec.ModelSpec()
+    broadcast = self._context(model_spec).prior_broadcast
+
+    # Without changepoints, the zeta priors aren't broadcast.
+    self.assertIs(broadcast.zeta_m, model_spec.prior.zeta_m)
+    self.assertIs(broadcast.zeta_rf, model_spec.prior.zeta_rf)
+
+  @parameterized.named_parameters(
+      ("zeta_m", constants.ZETA_M),
+      ("zeta_rf", constants.ZETA_RF),
+  )
+  def test_custom_zeta_prior_is_ignored_without_changepoints(self, name):
+    # A length that matches no number of channels isn't an error either.
+    zeta = backend.tfd.HalfNormal(
+        np.array([0.2, 0.4], dtype=backend.np_float_dtype)
     )
-    with self.assertWarnsRegex(UserWarning, "`zeta_rf` priors are ignored"):
-      broadcast = self._context(model_spec).prior_broadcast
+    model_spec = spec.ModelSpec(
+        prior=prior_distribution.PriorDistribution(**{name: zeta})
+    )
+    with self.assertWarnsRegex(
+        UserWarning,
+        "The `zeta_m` and `zeta_rf` priors are ignored because the model has"
+        " no `changepoints`.",
+    ):
+      model_context = self._context(model_spec)
+    broadcast = model_context.prior_broadcast
     expected = self._context(spec.ModelSpec()).prior_broadcast
 
-    self.assertIs(type(broadcast), prior_distribution.PriorDistribution)
+    self.assertIs(getattr(broadcast, name), zeta)
     for field in dataclasses.fields(prior_distribution.PriorDistribution):
+      if field.name in constants.CHANGEPOINT_PRIOR_PARAMETERS:
+        continue
       self.assertTrue(
           prior_distribution.distributions_are_equal(
               getattr(broadcast, field.name), getattr(expected, field.name)
           ),
           msg=field.name,
       )
+
+  def test_default_zeta_priors_have_no_warning_without_changepoints(self):
+    with warnings.catch_warnings(record=True) as caught:
+      warnings.simplefilter("always")
+      self._context(spec.ModelSpec())
+    self.assertEmpty(
+        [w for w in caught if "ignored" in str(w.message)]
+    )
+
+  def test_custom_zeta_prior_has_no_warning_with_changepoints(self):
+    model_spec = spec.ModelSpec(
+        prior=prior_distribution.PriorDistribution(
+            zeta_m=backend.tfd.HalfNormal(backend.np_float_dtype(0.3))
+        ),
+        changepoints={self.media[0]: [self.dates[10]]},
+    )
+    with warnings.catch_warnings(record=True) as caught:
+      warnings.simplefilter("always")
+      self._context(model_spec)
+    self.assertEmpty(
+        [w for w in caught if "ignored" in str(w.message)]
+    )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="zeta_rf_with_media_only_changepoints",
+          ignored_prior=constants.ZETA_RF,
+          active_kind="media",
+          expected_warning=(
+              "The `zeta_rf` prior is ignored because no RF channels have"
+              " `changepoints`."
+          ),
+      ),
+      dict(
+          testcase_name="zeta_m_with_rf_only_changepoints",
+          ignored_prior=constants.ZETA_M,
+          active_kind="rf",
+          expected_warning=(
+              "The `zeta_m` prior is ignored because no paid media channels"
+              " have `changepoints`."
+          ),
+      ),
+  )
+  def test_custom_zeta_prior_warns_when_channel_type_has_no_changepoints(
+      self, ignored_prior: str, active_kind: str, expected_warning: str
+  ):
+    channel = self.media[0] if active_kind == "media" else self.rf[0]
+    model_spec = spec.ModelSpec(
+        prior=prior_distribution.PriorDistribution(
+            **{
+                ignored_prior: backend.tfd.HalfNormal(
+                    backend.np_float_dtype(0.3)
+                )
+            }
+        ),
+        changepoints={channel: [self.dates[10]]},
+    )
+    with self.assertWarnsRegex(UserWarning, expected_warning):
+      self._context(model_spec)
 
   def test_prior_broadcast_custom_zeta_per_channel(self):
     zeta_m = backend.tfd.HalfNormal(
         np.array([0.2, 0.4], dtype=backend.np_float_dtype)
     )
-    model_spec = _ModelSpecWithChangepoints(
-        prior=_PriorDistributionWithChangepoints(zeta_m=zeta_m),
+    model_spec = spec.ModelSpec(
+        prior=prior_distribution.PriorDistribution(zeta_m=zeta_m),
         changepoints={
             self.media[0]: [self.dates[10]],
             self.media[2]: [self.dates[20]],
         },
     )
     broadcast = self._context(model_spec).prior_broadcast
-    assert isinstance(broadcast, _PriorDistributionWithChangepoints)
     test_utils.assert_allclose(broadcast.zeta_m.distribution.scale, [0.2, 0.4])
-    self.assertEqual(broadcast.zeta_rf.batch_shape, (0,))
+    # No RF channel has changepoints, so `zeta_rf` isn't broadcast.
+    self.assertEqual(broadcast.zeta_rf.batch_shape, ())
+
+  def test_prior_broadcast_ignores_zeta_of_channels_without_changepoints(self):
+    # No RF channel has changepoints, so the length of `zeta_rf` isn't checked.
+    zeta_rf = backend.tfd.HalfNormal(
+        np.array([0.2, 0.4], dtype=backend.np_float_dtype)
+    )
+    model_spec = spec.ModelSpec(
+        prior=prior_distribution.PriorDistribution(zeta_rf=zeta_rf),
+        changepoints={self.media[0]: [self.dates[10]]},
+    )
+    with self.assertWarnsRegex(UserWarning, "The `zeta_rf` prior is ignored"):
+      model_context = self._context(model_spec)
+    broadcast = model_context.prior_broadcast
+    self.assertEqual(broadcast.zeta_m.batch_shape, (1,))
+    self.assertEqual(broadcast.zeta_rf.batch_shape, (2,))
 
   def test_prior_broadcast_custom_zeta_length_mismatch_raises(self):
     zeta_m = backend.tfd.HalfNormal(
         np.array([0.2, 0.4], dtype=backend.np_float_dtype)
     )
     model_context = self._context(
-        _ModelSpecWithChangepoints(
-            prior=_PriorDistributionWithChangepoints(zeta_m=zeta_m),
+        spec.ModelSpec(
+            prior=prior_distribution.PriorDistribution(zeta_m=zeta_m),
             changepoints={self.media[0]: [self.dates[10]]},
         )
     )
@@ -4342,15 +4429,23 @@ class ChangepointsTest(
     data = self.national_input_data_media_and_rf
     channels = data.rf_channel if rf else data.media_channel
     assert channels is not None
+    # Only the prior type of the channel type with changepoints is set. The
+    # other one keeps its default.
+    default_prior_type = constants.TREATMENT_PRIOR_TYPE_ROI
     return self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             prior=prior,
             changepoints={
                 str(channels.values[0]): [data.time_coordinates.all_dates[50]]
             },
             changepoint_media_effects_dist=changepoint_media_effects_dist,
             media_prior_type=prior_type,
-            changepoint_media_prior_type=prior_type,
+            changepoint_media_prior_type=(
+                default_prior_type if rf else prior_type
+            ),
+            changepoint_rf_prior_type=(
+                prior_type if rf else default_prior_type
+            ),
         ),
         data=data,
     )
@@ -4398,7 +4493,7 @@ class ChangepointsTest(
         ValueError, "`changepoint_media_effects_dist`"
     ):
       self._context(
-          _ModelSpecWithChangepoints(
+          spec.ModelSpec(
               prior=prior_distribution.PriorDistribution(
                   roi_m=_normal_prior()
               ),
@@ -4430,7 +4525,7 @@ class ChangepointsTest(
         high=np.ones(len(roi_lower_bounds), dtype=backend.np_float_dtype),
     )
     return self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             prior=prior_distribution.PriorDistribution(roi_m=roi_m),
             changepoints={self.media[1]: [self.dates[50]]},
             changepoint_media_effects_dist=constants.MEDIA_EFFECTS_NORMAL,
@@ -4471,7 +4566,7 @@ class ChangepointsTest(
         backend.np_float_dtype(1.0),
     )
     model_context = self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             prior=prior_distribution.PriorDistribution(roi_m=roi_m),
             changepoints={self.media[1]: [self.dates[50]]},
             changepoint_media_effects_dist=changepoint_media_effects_dist,
@@ -4485,7 +4580,7 @@ class ChangepointsTest(
   def test_prior_tensors_use_changepoint_prior_type(self, rf: bool):
     channel = self.rf[1] if rf else self.media[1]
     model_context = self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             changepoints={channel: [self.dates[10]]},
             changepoint_media_prior_type="mroi",
             changepoint_rf_prior_type="mroi",
@@ -4521,7 +4616,7 @@ class ChangepointsTest(
 
   def test_prior_type_of_type_without_changepoints_is_ignored(self):
     model_context = self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             changepoints={self.media[0]: [self.dates[10]]},
             rf_prior_type="coefficient",
         )
@@ -4561,7 +4656,7 @@ class ChangepointsTest(
       expected: Mapping[str, Sequence[bool]],
   ):
     model_context = self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             changepoints={
                 self.media[channel]: [self.dates[10]]
                 for channel in changepoint_channels
@@ -4583,7 +4678,7 @@ class ChangepointsTest(
 
   def test_channels_using_prior_type_with_matching_prior_types(self):
     model_context = self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             changepoints={self.media[1]: [self.dates[10]]}
         )
     )
@@ -4596,7 +4691,7 @@ class ChangepointsTest(
     data = self.input_data_with_media_only
     assert data.media_channel is not None
     model_context = self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             changepoints={
                 str(data.media_channel.values[0]): [
                     data.time_coordinates.all_dates[10]
@@ -4607,15 +4702,29 @@ class ChangepointsTest(
     )
     self.assertEmpty(model_context._channels_using_prior_type(True, "roi"))
 
-  def test_prior_support_uses_changepoint_prior_type(self):
+  @parameterized.named_parameters(("media", False), ("rf", True))
+  def test_prior_support_uses_changepoint_prior_type(self, rf: bool):
+    if rf:
+      prior = prior_distribution.PriorDistribution(mroi_rf=_normal_prior())
+    else:
+      prior = prior_distribution.PriorDistribution(mroi_m=_normal_prior())
     with self.assertRaisesRegex(
         ValueError, "non-negative support when `changepoint_media_effects_dist`"
     ):
-      self._national_context(
-          prior_distribution.PriorDistribution(mroi_m=_normal_prior()),
-          rf=False,
-          prior_type="mroi",
-      )
+      self._national_context(prior, rf=rf, prior_type="mroi")
+
+  def test_prior_support_skips_prior_unused_by_rf_channels_with_changepoints(
+      self,
+  ):
+    # The RF channel with changepoints uses `beta_rf`, so the negative values
+    # that `roi_rf` allows don't matter, whatever `changepoint_media_prior_type`
+    # is (`'roi'` by default).
+    model_context = self._national_context(
+        prior_distribution.PriorDistribution(roi_rf=_normal_prior()),
+        rf=True,
+        prior_type=constants.TREATMENT_PRIOR_TYPE_COEFFICIENT,
+    )
+    self.assertIsNotNone(model_context._rf_changepoint_info)
 
   def _build_logs(
       self,
@@ -4650,7 +4759,7 @@ class ChangepointsTest(
 
   def test_priors_used_by_channels_with_changepoints_are_not_ignored(self):
     infos, ignored_warnings = self._build_logs(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             prior=prior_distribution.PriorDistribution(
                 roi_m=_log_normal_prior(),
                 beta_m=_log_normal_prior(),
@@ -4689,7 +4798,7 @@ class ChangepointsTest(
 
   def test_prior_ignored_by_rf_channels_with_changepoints_logs_info(self):
     infos, ignored_warnings = self._build_logs(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             prior=prior_distribution.PriorDistribution(
                 roi_rf=_log_normal_prior(),
                 contribution_rf=_log_normal_prior(),
@@ -4737,7 +4846,7 @@ class ChangepointsTest(
       self, n_changepoint_channels: int, expected: str
   ):
     infos, ignored_warnings = self._build_logs(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             prior=prior_distribution.PriorDistribution(
                 roi_m=_log_normal_prior()
             ),
@@ -4767,7 +4876,7 @@ class ChangepointsTest(
     # `ch_1` and `ch_2` are calibrated. Only `ch_1` has a changepoint, so only
     # it doesn't use the calibrated ROI prior.
     calibration_warnings = self._calibration_warnings(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             prior=prior_distribution.PriorDistribution(
                 roi_m=calibration_base.CalibratedDistribution(
                     distributions=_log_normal_prior(),
@@ -4792,7 +4901,7 @@ class ChangepointsTest(
     # Both RF channels are calibrated. `rf_ch_1` has no changepoint, so it has a
     # contribution prior and doesn't use the calibrated ROI prior.
     calibration_warnings = self._calibration_warnings(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             prior=prior_distribution.PriorDistribution(
                 roi_rf=calibration_base.CalibratedDistribution(
                     distributions=_log_normal_prior(),
@@ -4817,7 +4926,7 @@ class ChangepointsTest(
   def test_calibrated_prior_ignored_by_uncalibrated_channel_does_not_warn(self):
     # `ch_1` doesn't use the calibrated ROI prior, but it isn't calibrated.
     calibration_warnings = self._calibration_warnings(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             prior=prior_distribution.PriorDistribution(
                 roi_m=calibration_base.CalibratedDistribution(
                     distributions=_log_normal_prior(),
@@ -4832,7 +4941,7 @@ class ChangepointsTest(
 
   def test_calibrated_prior_of_wrong_length_does_not_warn(self):
     # The calibrated ROI prior has 2 channels, but there are 3 media channels.
-    model_spec = _ModelSpecWithChangepoints(
+    model_spec = spec.ModelSpec(
         prior=prior_distribution.PriorDistribution(
             roi_m=calibration_base.CalibratedDistribution(
                 distributions=_log_normal_prior(),
@@ -4857,7 +4966,7 @@ class ChangepointsTest(
         " revenue per kpi data is missing.",
     ):
       self._context(
-          _ModelSpecWithChangepoints(
+          spec.ModelSpec(
               changepoints={self.media[0]: [self.dates[10]]},
               media_prior_type="coefficient",
               changepoint_media_prior_type="mroi",
@@ -4949,7 +5058,7 @@ class ChangepointsTest(
       channels += list(data.rf_channel.values[:n_rf_changepoints])
     date = data.time_coordinates.all_dates[10]
     return self._context(
-        _ModelSpecWithChangepoints(
+        spec.ModelSpec(
             prior=prior_distribution.PriorDistribution(
                 **{prior: _log_normal_prior() for prior in custom_priors}
             ),
@@ -5241,7 +5350,7 @@ class ChangepointsTest(
     with warnings.catch_warnings(record=True) as caught:
       warnings.simplefilter("always")
       model_context = self._context(
-          _ModelSpecWithChangepoints(
+          spec.ModelSpec(
               changepoints={
                   channel: [dates[index] for index in indices]
                   for channel, indices in changepoints_spec.items()

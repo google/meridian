@@ -261,7 +261,7 @@ class PriorDistributionSampler:
     if changepoint_info is not None:
       media_vars |= _sample_time_varying_priors(
           changepoint_info=changepoint_info,
-          zeta_prior=ctx._changepoint_prior_broadcast.zeta_m,  # pylint: disable=protected-access
+          zeta_prior=ctx.prior_broadcast.zeta_m,
           zeta_name=constants.ZETA_M,
           varphi_name=constants.VARPHI_M,
           sample_shape=sample_shape,
@@ -499,7 +499,7 @@ class PriorDistributionSampler:
     if changepoint_info is not None:
       rf_vars |= _sample_time_varying_priors(
           changepoint_info=changepoint_info,
-          zeta_prior=ctx._changepoint_prior_broadcast.zeta_rf,  # pylint: disable=protected-access
+          zeta_prior=ctx.prior_broadcast.zeta_rf,
           zeta_name=constants.ZETA_RF,
           varphi_name=constants.VARPHI_RF,
           sample_shape=sample_shape,

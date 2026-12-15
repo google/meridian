@@ -458,6 +458,13 @@ GEO_MEDIA_PARAMETERS = (BETA_GM,)
 GEO_RF_PARAMETERS = (BETA_GRF,)
 GEO_CONTROL_PARAMETERS = (GAMMA_GC,)
 GEO_NON_MEDIA_PARAMETERS = (GAMMA_GN,)
+# Time-varying media effects parameters: the scale of the time variation of the
+# effect of each media or RF channel with changepoints. They are kept out of
+# `MEDIA_PARAMETERS` and `RF_PARAMETERS` because they have their own dimensions;
+# see `CHANGEPOINT_INFERENCE_DIMS`.
+ZETA_M = 'zeta_m'
+ZETA_RF = 'zeta_rf'
+CHANGEPOINT_PRIOR_PARAMETERS = (ZETA_M, ZETA_RF)
 
 ALL_PRIOR_DISTRIBUTION_PARAMETERS = (
     *KNOTS_PARAMETERS,
@@ -470,12 +477,8 @@ ALL_PRIOR_DISTRIBUTION_PARAMETERS = (
     *SIGMA_PARAMETERS,
     TAU_G_EXCL_BASELINE,
     *TIME_PARAMETERS,
+    *CHANGEPOINT_PRIOR_PARAMETERS,
 )
-
-# Time-varying media effects parameters. They are kept out of the tuples above
-# until the feature is released.
-ZETA_M = 'zeta_m'
-ZETA_RF = 'zeta_rf'
 
 # Interval adjustments of the channels with changepoints. They are standard
 # normal, so they have no prior distribution.

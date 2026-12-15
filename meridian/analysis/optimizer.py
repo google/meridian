@@ -59,7 +59,10 @@ alt.data_transformers.disable_max_rows()
 _SpendConstraint: TypeAlias = float | Sequence[float]
 # A changepoint effect, or a mapping from channel names to
 # `changepoint_effects.Interval` that gives each channel its own interval.
-_ChangepointEffectArg: TypeAlias = changepoint_effects._EffectOrIntervals  # pylint: disable=protected-access
+_ChangepointEffectArg: TypeAlias = (
+    changepoint_effects.ChangepointEffect
+    | Mapping[str, changepoint_effects.Interval]
+)
 
 # Relative tolerance (with respect to the maximum absolute incremental outcome
 # of a channel) used when checking whether a response curve is monotonic.
@@ -140,6 +143,11 @@ class OptimizationGrid:
     selected_geos: The geo coordinates from the model used in this grid.
     selected_times: The time coordinates from the model used in this grid. This
       is a list of strings indicating the time coordinates used in this grid.
+    changepoint_effect: The effect that the channels with changepoints use in
+      this grid: a `changepoint_effects.Latest`, `changepoint_effects.History`,
+      or `changepoint_effects.Interval` instance, or a read-only mapping from
+      channel names to `changepoint_effects.Interval`. Value is `None` if the
+      model has no changepoints.
   """
 
   _grid_dataset: xr.Dataset
@@ -156,12 +164,11 @@ class OptimizationGrid:
   selected_geos: Sequence[str] | None
   selected_times: Sequence[str] | None
   max_frequency: float | None = None
-  # The effect that the channels with changepoints use in this grid, or `None`
-  # for a model without changepoints. A mapping from channel names to
-  # `changepoint_effects.Interval` is stored as a read-only copy.
-  # TODO: Make it public when time-varying media effects are
-  # released.
-  _changepoint_effect: _ChangepointEffectArg | None = None
+  changepoint_effect: (
+      changepoint_effects.ChangepointEffect
+      | Mapping[str, changepoint_effects.Interval]
+      | None
+  ) = None
 
   @property
   def grid_dataset(self) -> xr.Dataset:
@@ -1097,7 +1104,7 @@ class OptimizationResults:
     spend_multiplier = np.arange(0, upper_limit, c.RESPONSE_CURVE_STEP_SIZE)
     # WARN: If `selected_times` is not None (i.e. a subset time range), this
     # response curve computation might take a significant amount of time.
-    changepoint_effect = self.optimization_grid._changepoint_effect  # pylint: disable=protected-access
+    changepoint_effect = self.optimization_grid.changepoint_effect
     with (
         contextlib.nullcontext()
         if changepoint_effect is None
@@ -1495,19 +1502,14 @@ def _raise_if_changepoints(model_spec: spec.ModelSpec, name: str) -> None:
   Raises:
     NotImplementedError: If the model has changepoints.
   """
-  # Only the private `spec._ModelSpecWithChangepoints` has `changepoints`, so it
-  # is read with `getattr`. The `Mapping` check is needed because tests often
-  # pass mock models, whose attributes are always truthy.
-  # TODO: Read `model_spec.changepoints` directly once
-  # `changepoints` moves to `ModelSpec`.
-  changepoints = getattr(model_spec, 'changepoints', None)
+  # The `Mapping` check is needed because tests often pass mock models, whose
+  # attributes are always truthy.
+  changepoints = model_spec.changepoints
   if isinstance(changepoints, Mapping) and changepoints:
-    # TODO: Say `BudgetOptimizer.optimize(changepoint_effect=...)`
-    # once `changepoint_effect` is public.
     raise NotImplementedError(
         f'{name} does not support models with `changepoints` yet: its results'
         ' would not reflect the time-varying effects. Use'
-        ' `BudgetOptimizer.optimize` instead.'
+        ' `BudgetOptimizer.optimize(changepoint_effect=...)` instead.'
     )
 
 
@@ -1517,27 +1519,29 @@ _Method = TypeVar('_Method', bound=Callable[..., Any])
 def _with_changepoint_effect(method: _Method) -> _Method:
   """Runs a `BudgetOptimizer` method with a changepoint effect.
 
-  The method's `_changepoint_effect` argument is resolved by
+  The method's `changepoint_effect` argument is resolved by
   `BudgetOptimizer._use_changepoint_effect`, and every outcome that the method
   computes uses that effect for the channels with changepoints.
 
   Args:
-    method: A `BudgetOptimizer` method with a keyword-only
-      `_changepoint_effect` argument.
+    method: A `BudgetOptimizer` method with a keyword-only `changepoint_effect`
+      argument.
 
   Returns:
-    The method, with its `_changepoint_effect` resolved.
+    The method, with its `changepoint_effect` resolved.
   """
 
   @functools.wraps(method)
   def wrapper(
       self: 'BudgetOptimizer',
       *args: Any,
-      _changepoint_effect: _ChangepointEffectArg | None = None,
+      changepoint_effect: _ChangepointEffectArg | None = None,
       **kwargs: Any,
   ) -> Any:
-    with self._use_changepoint_effect(_changepoint_effect) as effect:  # pylint: disable=protected-access
-      return method(self, *args, _changepoint_effect=effect, **kwargs)
+    # pylint: disable=protected-access
+    with self._use_changepoint_effect(changepoint_effect) as effect:
+      # pylint: enable=protected-access
+      return method(self, *args, changepoint_effect=effect, **kwargs)
 
   return wrapper  # pyrefly: ignore[bad-return]
 
@@ -1694,12 +1698,11 @@ class BudgetOptimizer:
       batch_size: int = c.DEFAULT_BATCH_SIZE,
       optimization_grid: OptimizationGrid | None = None,
       *,
-      # TODO: Rename it to `changepoint_effect` and document it
-      # when time-varying media effects are released. It takes a changepoint
-      # effect, or a mapping from channel names to
-      # `changepoint_effects.Interval` that gives each channel its own
-      # interval.
-      _changepoint_effect: _ChangepointEffectArg | None = None,
+      changepoint_effect: (
+          changepoint_effects.ChangepointEffect
+          | Mapping[str, changepoint_effects.Interval]
+          | None
+      ) = None,
   ) -> OptimizationResults:
     """Finds the optimal budget allocation that maximizes outcome.
 
@@ -1845,6 +1848,21 @@ class BudgetOptimizer:
         Creating one grid and running various optimizations on it can save time.
         If `None` or grid doesn't match the optimization arguments, a new grid
         will be created.
+      changepoint_effect: The effect that the channels with changepoints use
+        (see `ModelSpec.changepoints`). `changepoint_effects.Latest()` uses the
+        effect of each channel's latest interval for every time period.
+        `changepoint_effects.History()` uses each time period's own effect and
+        is only defined for time periods in the training data.
+        `changepoint_effects.Interval(date=...)` uses the effect of the interval
+        that contains `date` for every time period. A mapping from channel names
+        to `changepoint_effects.Interval` gives each channel its own interval.
+        Channels with changepoints omitted from the mapping use
+        `changepoint_effects.Latest()`. The effect applies to every outcome that
+        the optimization reports: the optimization grid, the incremental
+        outcome, ROI, marginal ROI, and CPIK before and after optimization, the
+        response curves, and the optimal frequency. If `None`,
+        `changepoint_effects.Latest()` is used. For a model without
+        changepoints, every option gives the same results.
 
     Returns:
       An `OptimizationResults` object containing optimized budget allocation
@@ -1891,7 +1909,7 @@ class BudgetOptimizer:
         max_frequency=max_frequency,
         use_kpi=use_kpi,
         optimization_grid=optimization_grid,
-        changepoint_effect=_changepoint_effect,
+        changepoint_effect=changepoint_effect,
     )
     if optimization_grid is None or not use_grid_arg:
       optimization_grid = self.create_optimization_grid(
@@ -1909,7 +1927,7 @@ class BudgetOptimizer:
           use_optimal_frequency=use_optimal_frequency,
           max_frequency=max_frequency,
           batch_size=batch_size,
-          _changepoint_effect=_changepoint_effect,
+          changepoint_effect=changepoint_effect,
       )
 
     if fixed_budget:
@@ -2213,7 +2231,7 @@ class BudgetOptimizer:
       )
       return False
 
-    grid_changepoint_effect = optimization_grid._changepoint_effect  # pylint: disable=protected-access
+    grid_changepoint_effect = optimization_grid.changepoint_effect
     if changepoint_effect != grid_changepoint_effect:
       # pylint: disable=protected-access
       warnings.warn(
@@ -2353,12 +2371,11 @@ class BudgetOptimizer:
       use_kpi: bool = False,
       batch_size: int = c.DEFAULT_BATCH_SIZE,
       *,
-      # TODO: Rename it to `changepoint_effect` and document it
-      # when time-varying media effects are released. It takes a changepoint
-      # effect, or a mapping from channel names to
-      # `changepoint_effects.Interval` that gives each channel its own
-      # interval.
-      _changepoint_effect: _ChangepointEffectArg | None = None,
+      changepoint_effect: (
+          changepoint_effects.ChangepointEffect
+          | Mapping[str, changepoint_effects.Interval]
+          | None
+      ) = None,
   ) -> OptimizationGrid:
     """Creates an `OptimizationGrid` for optimization.
 
@@ -2439,6 +2456,19 @@ class BudgetOptimizer:
         batches to avoid memory exhaustion. If a memory error occurs, try
         reducing `batch_size`. The calculation will generally be faster with
         larger `batch_size` values.
+      changepoint_effect: The effect that the channels with changepoints use
+        (see `ModelSpec.changepoints`). `changepoint_effects.Latest()` uses the
+        effect of each channel's latest interval for every time period.
+        `changepoint_effects.History()` uses each time period's own effect and
+        is only defined for time periods in the training data.
+        `changepoint_effects.Interval(date=...)` uses the effect of the interval
+        that contains `date` for every time period. A mapping from channel names
+        to `changepoint_effects.Interval` gives each channel its own interval.
+        Channels with changepoints omitted from the mapping use
+        `changepoint_effects.Latest()`. The effect applies to the incremental
+        outcome in the grid and to the optimal frequency. If `None`,
+        `changepoint_effects.Latest()` is used. For a model without
+        changepoints, every option gives the same results.
 
     Returns:
       An OptimizationGrid object containing the grid data for optimization.
@@ -2552,7 +2582,7 @@ class BudgetOptimizer:
         optimal_frequency=optimal_frequency,  # pyrefly: ignore[bad-argument-type]
         selected_geos=selected_geos,
         selected_times=selected_times,  # pyrefly: ignore[bad-argument-type]
-        _changepoint_effect=_changepoint_effect,
+        changepoint_effect=changepoint_effect,
     )
 
   def _create_grid_dataset(

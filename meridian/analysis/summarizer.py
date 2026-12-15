@@ -464,7 +464,7 @@ class Summarizer:
               description=summary_text.ROI_OVER_TIME_CHART_DESCRIPTION_FORMAT.format(
                   selected_times_note=selected_times_note
               ),
-              chart_json=media_summary._plot_roi_over_time().to_json(),  # pylint: disable=protected-access
+              chart_json=media_summary.plot_roi_over_time().to_json(),
           )
       )
     chart_specs.append(cpik_channel_chart)
