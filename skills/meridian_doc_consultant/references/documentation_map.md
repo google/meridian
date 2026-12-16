@@ -3,7 +3,7 @@
 This document maps Meridian concepts and topics to their corresponding pages on
 `https://developers.google.com/meridian/`. Use this map to find the relevant
 page to consult when answering user questions. To read a page, fetch its
-Markdown version by appending `.md.txt` to the URL listed below.
+Markdown version by appending `.md` to the URL listed below.
 
 The map covers the Meridian MMM guides (`/meridian/docs/...`) and the Meridian
 GeoX geo-experiment guides (`/meridian/geox/...`). GeoX results feed Meridian

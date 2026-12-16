@@ -47,14 +47,13 @@ these steps:
 
 *   From the candidate list, select the **Top N (e.g., 3) most promising pages**
     to read.
-*   Fetch the **Markdown version** of each page by appending `.md.txt` to its
-    URL. For example, the page
+*   Fetch the **Markdown version** of each page by appending `.md` to its URL.
+    For example, the page
     `https://developers.google.com/meridian/docs/pre-modeling/amount-data-needed`
     is available as plain Markdown at
-    `https://developers.google.com/meridian/docs/pre-modeling/amount-data-needed.md.txt`.
-    Use your URL-fetching tool, or `curl -sL <url>.md.txt` if you only have a
-    shell. The regular HTML page is mostly site layout, so prefer the `.md.txt`
-    version.
+    `https://developers.google.com/meridian/docs/pre-modeling/amount-data-needed.md`.
+    Use your URL-fetching tool, or `curl -sL <url>.md` if you only have a shell.
+    The regular HTML page is mostly site layout, so prefer the `.md` version.
 *   For large pages, search the fetched text for specific keywords to locate the
     relevant section instead of reading everything.
 *   **Broaden Search Terms**: If a specific keyword search fails (e.g., "maximum
