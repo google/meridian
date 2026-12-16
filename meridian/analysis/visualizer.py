@@ -594,10 +594,9 @@ class ModelFit:
 
     # Specify custom colors to use to plot each metric category.
     domain = [c.EXPECTED, c.ACTUAL]
-    colors = [c.BLUE_600, c.GREEN_300]
     if include_baseline:
       domain.append(c.BASELINE)
-      colors.append(c.YELLOW_600)
+    colors = [c.SERIES_COLORS[metric] for metric in domain]
 
     title = summary_text.EXPECTED_ACTUAL_OUTCOME_CHART_TITLE.format(
         outcome=outcome
@@ -620,7 +619,7 @@ class ModelFit:
     lines = base.mark_line().encode(
         x=alt.X(
             f'{c.TIME}:T',
-            title='Time period',
+            title=summary_text.TIME_PERIOD_LABEL,
             axis=alt.Axis(
                 format=c.QUARTER_FORMAT,
                 grid=False,
@@ -657,7 +656,9 @@ class ModelFit:
           )
       )
 
-    tooltip = [alt.Tooltip(f'{c.TIME}:T', title='Time period')]
+    tooltip = [
+        alt.Tooltip(f'{c.TIME}:T', title=summary_text.TIME_PERIOD_LABEL)
+    ]
     for field in domain:
       tooltip.append(
           alt.Tooltip(
@@ -2114,7 +2115,7 @@ class MediaSummary:
         .encode(
             x=alt.X(
                 f'{c.TIME}:T',
-                title='Time period',
+                title=summary_text.TIME_PERIOD_LABEL,
                 axis=alt.Axis(
                     format=x_axis_format,
                     grid=False,
@@ -2247,7 +2248,7 @@ class MediaSummary:
         .encode(
             x=alt.X(
                 f'{c.TIME}:T',
-                title='Time period',
+                title=summary_text.TIME_PERIOD_LABEL,
                 axis=alt.Axis(
                     format=x_axis_format,
                     grid=False,
@@ -2493,7 +2494,10 @@ class MediaSummary:
         '% Spend',
     ]
     title = summary_text.SPEND_OUTCOME_CHART_TITLE.format(outcome=outcome)
-    colors = [c.BLUE_400, c.BLUE_200]
+    colors = [
+        c.SERIES_COLORS[c.PCT_OF_CONTRIBUTION],
+        c.SERIES_COLORS[c.PCT_OF_SPEND],
+    ]
     domain.append('Return on Investment')
     colors.append(c.GREEN_700)
     spend_outcome = (
@@ -2810,7 +2814,9 @@ class MediaSummary:
     base = (
         alt.Chart(df)
         .mark_bar(
-            size=c.BAR_SIZE, cornerRadiusEnd=c.CORNER_RADIUS, color=c.BLUE_600
+            size=c.BAR_SIZE,
+            cornerRadiusEnd=c.CORNER_RADIUS,
+            color=c.SERIES_COLORS.get(metric, c.BLUE_600),
         )
         .encode(
             x=alt.X(

@@ -14,6 +14,9 @@
 
 """Defines text string constants used in the model outputs."""
 
+import immutabledict
+from meridian import constants as c
+
 # Model results text.
 MODEL_RESULTS_TITLE = 'Marketing Mix Modeling Report'
 
@@ -275,6 +278,10 @@ HILL_X_AXIS_RF_LABEL = 'Average Frequency'
 HILL_Y_AXIS_LABEL = 'Hill Saturation Level'
 EXPECTED_ROI_LABEL = 'Expected ROI'
 OPTIMAL_FREQ_LABEL = 'Optimal Frequency'
+TIME_PERIOD_LABEL = 'Time period'
+EXPECTED_LABEL = 'Expected'
+ACTUAL_LABEL = 'Actual'
+BASELINE_LABEL = 'Baseline'
 
 # Table contents.
 DATASET_LABEL = 'Dataset'
@@ -291,3 +298,21 @@ PCT_SPEND_COL = '% spend'
 PCT_CONTRIBUTION_COL = '% contribution'
 INC_OUTCOME_COL = 'incremental outcome'
 INC_KPI_COL = 'incremental KPI'
+
+# Labels of the columns of metrics and charts, keyed by column name
+# (e.g. `constants.PCT_OF_SPEND`).
+COLUMN_LABELS = immutabledict.immutabledict({
+    c.TIME: TIME_PERIOD_LABEL,
+    c.CHANNEL: CHANNEL_LABEL,
+    c.SPEND: SPEND_LABEL,
+    c.PCT_OF_IMPRESSIONS: PCT_IMPRESSIONS_COL,
+    c.PCT_OF_SPEND: PCT_SPEND_COL,
+    c.PCT_OF_CONTRIBUTION: PCT_CONTRIBUTION_COL,
+    c.ROI: ROI_LABEL,
+    c.CPIK: CPIK_LABEL,
+    c.CI_LO: CI_LOW_LABEL,
+    c.CI_HI: CI_HIGH_LABEL,
+    c.EXPECTED: EXPECTED_LABEL,
+    c.ACTUAL: ACTUAL_LABEL,
+    c.BASELINE: BASELINE_LABEL,
+})

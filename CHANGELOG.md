@@ -23,6 +23,10 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Refactor the metric labels and colors of the visualizer's charts into
+    `meridian.analysis.summary_text.COLUMN_LABELS` and
+    `meridian.constants.SERIES_COLORS`.
+
 ## [2.3.0] - 2026-12-15
 
 *   Add `MultiModelBudgetOptimizer` in `meridian.analysis.multi_model_optimizer`

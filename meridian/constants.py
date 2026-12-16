@@ -749,6 +749,16 @@ TOTAL_INCREMENTAL_OUTCOME = 'total_incremental_outcome'
 # Media summary metrics that are amounts of money in every model. Incremental
 # outcome is also an amount of money, but only when the KPI is revenue.
 MONETARY_METRICS = (SPEND, CPM, CPIK, MCPIK)
+# Colors of the series that charts plot, keyed by column name.
+SERIES_COLORS = immutabledict.immutabledict({
+    EXPECTED: BLUE_600,
+    ACTUAL: GREEN_300,
+    BASELINE: YELLOW_600,
+    PCT_OF_CONTRIBUTION: BLUE_400,
+    PCT_OF_SPEND: BLUE_200,
+    ROI: BLUE_600,
+    CPIK: BLUE_600,
+})
 TOTAL_ROI = 'total_roi'
 TOTAL_CPIK = 'total_cpik'
 USE_KPI = 'use_kpi'
