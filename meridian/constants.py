@@ -811,6 +811,17 @@ SPEND_CONSTRAINT_DEFAULT_FIXED_BUDGET = 0.3
 SPEND_CONSTRAINT_DEFAULT_FLEXIBLE_BUDGET = 1.0
 SPEND_CONSTRAINT_DEFAULT = 1.0
 
+# The defaults of `MultiModelBudgetOptimizer.create_weekly_grids`: spend
+# multipliers from 0.49 to 1.69 at a step of 0.01, which cover budget changes
+# of up to 30% with spend constraints of up to 0.3, and reach and frequency
+# channels at historical frequency.
+MULTI_MODEL_DEFAULT_MAX_BUDGET_PERCENT_DECREASE = 0.3
+MULTI_MODEL_DEFAULT_MAX_BUDGET_PERCENT_INCREASE = 0.3
+MULTI_MODEL_DEFAULT_MAX_CONSTRAINT_VARIATION = 0.3
+MULTI_MODEL_DEFAULT_MULTIPLIER_STEP = 0.01
+MULTI_MODEL_DEFAULT_USE_OPTIMAL_FREQUENCY = False
+MULTI_MODEL_DEFAULT_MAX_FREQUENCY = 10.0
+
 
 # Plot constants.
 BAR_SIZE = 42

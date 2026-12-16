@@ -22,6 +22,7 @@ import altair as alt
 from meridian import backend
 from meridian import constants
 from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 from meridian.model.eda import constants as eda_constants
 import numpy as np
 import pandas as pd
@@ -146,7 +147,7 @@ def get_experiment_label_suffix(
 
 
 def prepare_calibration_data(
-    calibrated_output: calibration_base.CalibrationOutput,
+    calibrated_output: calibration_experiments.CalibrationOutput,
     calibrated_prior_dist: backend.tfd.Distribution,
     indexed_experiments: Sequence[
         tuple[int, calibration_base.CalibratedExperiment]
@@ -451,7 +452,7 @@ def build_calibration_chart(
 
 def plot_single_channel_calibration(
     ch_name: str,
-    calibrated_output: calibration_base.CalibrationOutput,
+    calibrated_output: calibration_experiments.CalibrationOutput,
     calibrated_prior_dist: backend.tfd.Distribution,
     indexed_experiments: Sequence[
         tuple[int, calibration_base.CalibratedExperiment]

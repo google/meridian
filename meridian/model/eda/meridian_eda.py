@@ -29,6 +29,7 @@ from meridian import backend
 from meridian import constants
 from meridian.analysis import analyzer as analyzer_module
 from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 from meridian.model.eda import calibration_plots
 from meridian.model.eda import constants as eda_constants
 from meridian.model.eda import eda_engine as eda_engine_module
@@ -42,7 +43,7 @@ import xarray as xr
 _CalibrationResultsByChannel = dict[
     str,
     tuple[
-        calibration_base.CalibrationOutput,
+        calibration_experiments.CalibrationOutput,
         backend.tfd.Distribution,
     ],
 ]

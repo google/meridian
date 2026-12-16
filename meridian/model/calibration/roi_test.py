@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 import datetime
+import typing
 from typing import Any
 from unittest import mock
 
@@ -25,6 +26,7 @@ from meridian import backend
 from meridian import constants as meridian_constants
 from meridian.backend import test_utils
 from meridian.model.calibration import base
+from meridian.model.calibration import experiments
 from meridian.model.calibration import roi
 import numpy as np
 from scipy import optimize
@@ -364,7 +366,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2025, 1, 1),
         experiment_end_date=datetime.date(2025, 1, 10),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs,
         experiment_info=experiment_info,
         standard_error_adjustment=standard_error_adjustment,
@@ -395,7 +397,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2025, 1, 1),
         experiment_end_date=datetime.date(2025, 1, 10),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs,
         experiment_info=experiment_info,
         standard_error_adjustment=standard_error_adjustment,
@@ -413,7 +415,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 8),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs, experiment_info=experiment_info
     )
 
@@ -472,7 +474,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs, experiment_info=experiment_info
     )
 
@@ -505,7 +507,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg_1 = base.CalibrationData(
+    cfg_1 = experiments.CalibrationData(
         experiment_result=obs_1, experiment_info=info_1
     )
 
@@ -515,7 +517,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg_2 = base.CalibrationData(
+    cfg_2 = experiments.CalibrationData(
         experiment_result=obs_2, experiment_info=info_2
     )
 
@@ -546,7 +548,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs, experiment_info=experiment_info
     )
 
@@ -586,7 +588,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs,
         experiment_info=experiment_info,
         point_estimate_adjustment=0.5,
@@ -618,7 +620,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs,
         experiment_info=experiment_info,
         source_type=base.SourceType.MERIDIAN_GEOX,
@@ -655,7 +657,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs,
         experiment_info=experiment_info,
         source_type=base.SourceType.MERIDIAN_GEOX,
@@ -707,7 +709,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 29),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs,
         experiment_info=experiment_info,
         source_type=base.SourceType.MERIDIAN_GEOX,
@@ -742,7 +744,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs,
         experiment_info=experiment_info,
         source_type=base.SourceType.MERIDIAN_GEOX,
@@ -777,7 +779,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs,
         experiment_info=experiment_info,
         point_estimate_adjustment=0.5,
@@ -822,7 +824,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs,
         experiment_info=experiment_info,
         standard_error_adjustment=standard_error_adjustment,
@@ -851,7 +853,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs, experiment_info=experiment_info
     )
 
@@ -902,7 +904,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 8),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs, experiment_info=experiment_info
     )
     mock_baseline = mock.create_autospec(
@@ -1388,7 +1390,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 3, 5),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs, experiment_info=experiment_info
     )
     baseline = backend.tfd.LogNormal(
@@ -1515,7 +1517,7 @@ class RoiTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 15),
     )
-    cfg = base.CalibrationData(
+    cfg = experiments.CalibrationData(
         experiment_result=obs, experiment_info=experiment_info
     )
 
@@ -1875,6 +1877,20 @@ class GridDistributionTest(test_utils.MeridianTestCase):
 
     samples = np.asarray(run_sample(10))
     self.assertEqual(samples.shape, (10,))
+
+
+class GetCalibratedRoiPriorTypeHintsTest(absltest.TestCase):
+
+  def test_type_hints_resolve_to_experiments_types(self):
+    hints = typing.get_type_hints(roi.get_calibrated_roi_prior)
+
+    self.assertEqual(
+        hints["calibration_data"], Sequence[experiments.CalibrationData]
+    )
+    self.assertEqual(
+        hints["return"],
+        tuple[backend.tfd.Distribution, experiments.CalibrationOutput],
+    )
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ from meridian import backend
 from meridian import constants
 from meridian.model import prior_distribution
 from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 from meridian.model.eda import constants as eda_constants
 from meridian.model.eda import eda_engine
 from meridian.model.eda import eda_outcome
@@ -458,7 +459,7 @@ def _is_lognormal_posterior_bimodal(
 
 
 def _compute_lognormal_bimodality_statistic(
-    output: calibration_base.CalibrationOutput,
+    output: calibration_experiments.CalibrationOutput,
 ) -> float:
   """Computes analytical bimodality statistic for a LogNormal baseline prior.
 
@@ -498,7 +499,7 @@ def _run_hartigans_dip(
 
 
 def _compute_channel_bimodality_statistic(
-    output: calibration_base.CalibrationOutput,
+    output: calibration_experiments.CalibrationOutput,
 ) -> float | None:
   """Computes bimodality statistic for a calibrated channel output.
 
@@ -526,7 +527,7 @@ def _compute_channel_bimodality_statistic(
 
 
 def _calculate_distribution_overlap(
-    output: calibration_base.CalibrationOutput,
+    output: calibration_experiments.CalibrationOutput,
     channel_dist: backend.tfd.Distribution,
 ) -> float:
   """Calculates overlap between intermediary and parameterized distributions.
@@ -554,7 +555,7 @@ def _calculate_distribution_overlap(
 
 
 def _evaluate_channel_prior_quality(
-    output: calibration_base.CalibrationOutput,
+    output: calibration_experiments.CalibrationOutput,
     channel_dist: backend.tfd.Distribution,
     prior_width_ratio: float,
 ) -> eda_outcome.PriorQualityData:
@@ -642,7 +643,9 @@ class SamplingEDAEngine(eda_engine.EDAEngine):
     """
     return list(self.get_named_calibrated_priors().values())
 
-  def get_calibration_outputs(self) -> list[calibration_base.CalibrationOutput]:
+  def get_calibration_outputs(
+      self,
+  ) -> list[calibration_experiments.CalibrationOutput]:
     """Extracts all non-None CalibrationOutput objects from the model's priors.
 
     Returns:

@@ -28,6 +28,7 @@ from meridian.data import input_data
 from meridian.data import time_coordinates as tc
 from meridian.model.calibration import base
 from meridian.model.calibration import constants as calibration_constants
+from meridian.model.calibration import experiments
 from meridian.model.calibration.adapters import experiment as experiment_adapter
 from meridian.model.calibration.adapters import meridian_geox as geox_adapter
 import numpy as np
@@ -274,7 +275,7 @@ def _wrap_as_calibrated(
     *,
     channels: Sequence[str],
     calibrated_channels: set[str],
-    calibration_outputs_map: Mapping[str, base.CalibrationOutput],
+    calibration_outputs_map: Mapping[str, experiments.CalibrationOutput],
     name: str,
 ) -> base.CalibratedDistribution:
   """Wraps univariate distributions into a joint CalibratedDistribution.

@@ -23,6 +23,21 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Add `MultiModelBudgetOptimizer` in `meridian.analysis.multi_model_optimizer`
+    to plan one budget across fitted models whose spend doesn't overlap, such as
+    one model per country. It sums the models' weekly optimization grids by
+    channel, optimizes the combined budget for any date range, and splits each
+    channel's optimized spend back to the models by their historical share of
+    the channel's spend. `combine_weekly_grids()` combines prebuilt
+    `WeeklyOptimizationGrid`s without the models.
+*   Add `meridian.model.calibration.experiments` as the public module for the
+    calibration experiment dataclasses, including `CalibrationData` and
+    `CalibrationOutput`.
+*   Deprecate `meridian.model.calibration.base.CalibrationData` and
+    `meridian.model.calibration.base.CalibrationOutput` in favor of
+    `meridian.model.calibration.experiments.CalibrationData` and
+    `meridian.model.calibration.experiments.CalibrationOutput`. Accessing them
+    from `base` now raises a `DeprecationWarning`.
 *   Add time-varying media effects via `ModelSpec.changepoints` (for example,
     `ModelSpec(changepoints={'TV': ['2024-12-30']})`) to estimate separate
     effects per time interval for paid media and reach-and-frequency channels,

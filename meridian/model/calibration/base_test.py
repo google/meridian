@@ -24,12 +24,15 @@ from meridian import backend
 from meridian.backend import test_utils
 from meridian.model import prior_distribution
 from meridian.model.calibration import base
+from meridian.model.calibration import experiments
 import numpy as np
 
 
-def _make_dummy_calibration_output(channel_name: str) -> base.CalibrationOutput:
+def _make_dummy_calibration_output(
+    channel_name: str,
+) -> experiments.CalibrationOutput:
   """Creates a dummy CalibrationOutput instance for testing."""
-  return base.CalibrationOutput(
+  return experiments.CalibrationOutput(
       channel_name=channel_name,
       baseline_prior=backend.tfd.Normal(
           backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)
@@ -111,13 +114,13 @@ class CalibrationOutputTest(absltest.TestCase):
     base_prior = backend.tfd.Normal(
         backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)
     )
-    output = base.CalibrationOutput(
+    output = experiments.CalibrationOutput(
         channel_name="search",
         experiments=[exp],
         baseline_prior=base_prior,
         intermediary_prior=base_prior,
     )
-    expected_output = base.CalibrationOutput(
+    expected_output = experiments.CalibrationOutput(
         channel_name="search",
         experiments=[exp],
         baseline_prior=base_prior,
@@ -130,7 +133,7 @@ class CalibrationOutputTest(absltest.TestCase):
     base_prior = backend.tfd.Normal(
         backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)
     )
-    output = base.CalibrationOutput(
+    output = experiments.CalibrationOutput(
         channel_name="search",
         intermediary_prior=base_prior,
     )
@@ -143,7 +146,7 @@ class CalibrationOutputTest(absltest.TestCase):
     base_prior = backend.tfd.Normal(
         backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)
     )
-    output = base.CalibrationOutput(
+    output = experiments.CalibrationOutput(
         channel_name="search",
         intermediary_prior=base_prior,
         adstock_decay_spec="binomial",
@@ -302,7 +305,7 @@ class CalibrationDataTest(absltest.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 10),
     )
-    config = base.CalibrationData(
+    config = experiments.CalibrationData(
         experiment_result=result, experiment_info=experiment_info
     )
     self.assertEqual(config.experiment_result, result)
@@ -316,7 +319,7 @@ class CalibrationDataTest(absltest.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 10),
     )
-    config = base.CalibrationData(
+    config = experiments.CalibrationData(
         experiment_result=result,
         experiment_info=experiment_info,
         source_type=base.SourceType.MERIDIAN_GEOX,
@@ -415,7 +418,7 @@ class CalibrationInputTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 10),
     )
-    dummy_config = base.CalibrationData(
+    dummy_config = experiments.CalibrationData(
         experiment_result=result, experiment_info=experiment_info
     )
 
@@ -432,7 +435,7 @@ class CalibrationInputTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 10),
     )
-    config = base.CalibrationData(
+    config = experiments.CalibrationData(
         experiment_result=result, experiment_info=experiment_info
     )
 
@@ -495,7 +498,7 @@ class CalibrationInputTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 10),
     )
-    config1 = base.CalibrationData(
+    config1 = experiments.CalibrationData(
         experiment_result=result1, experiment_info=info1
     )
 
@@ -505,7 +508,7 @@ class CalibrationInputTest(parameterized.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 10),
     )
-    config2 = base.CalibrationData(
+    config2 = experiments.CalibrationData(
         experiment_result=result2, experiment_info=info2
     )
 
@@ -549,7 +552,7 @@ class CalibrationRegistryTest(absltest.TestCase):
         experiment_start_date=datetime.date(2026, 1, 1),
         experiment_end_date=datetime.date(2026, 1, 10),
     )
-    config = base.CalibrationData(
+    config = experiments.CalibrationData(
         experiment_result=result, experiment_info=info
     )
     ci.add_calibration_data(config)
@@ -614,7 +617,7 @@ class CalibrationRegistryTest(absltest.TestCase):
         experiment_end_date=datetime.date(2026, 1, 10),
         total_spend=2000.0,
     )
-    config = base.CalibrationData(
+    config = experiments.CalibrationData(
         experiment_result=result, experiment_info=info
     )
     ci = base.CalibrationInput(
@@ -892,6 +895,57 @@ class TestCalibratedDistribution(test_utils.MeridianTestCase):
     self.assertFalse(
         prior_distribution.distributions_are_equal(dist1, dist_diff_math)
     )
+
+
+class DeprecatedAliasesTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="calibration_data",
+          attr_name="CalibrationData",
+          expected_cls=experiments.CalibrationData,
+      ),
+      dict(
+          testcase_name="calibration_output",
+          attr_name="CalibrationOutput",
+          expected_cls=experiments.CalibrationOutput,
+      ),
+  )
+  def test_deprecated_alias_warns_and_returns_experiments_class(
+      self, attr_name: str, expected_cls: type[Any]
+  ):
+    with self.assertWarnsRegex(
+        DeprecationWarning,
+        f"meridian.model.calibration.base.{attr_name}.*deprecated.*"
+        f"meridian.model.calibration.experiments.{attr_name}",
+    ):
+      resolved = getattr(base, attr_name)
+    self.assertIs(resolved, expected_cls)
+
+  def test_from_import_deprecated_aliases_warns(self):
+    # pylint: disable=g-import-not-at-top,g-importing-member
+    with self.assertWarnsRegex(
+        DeprecationWarning,
+        "meridian.model.calibration.base.CalibrationData.*deprecated",
+    ):
+      from meridian.model.calibration.base import CalibrationData
+    self.assertIs(CalibrationData, experiments.CalibrationData)
+
+    with self.assertWarnsRegex(
+        DeprecationWarning,
+        "meridian.model.calibration.base.CalibrationOutput.*deprecated",
+    ):
+      from meridian.model.calibration.base import CalibrationOutput
+    self.assertIs(CalibrationOutput, experiments.CalibrationOutput)
+    # pylint: enable=g-import-not-at-top,g-importing-member
+
+  def test_unknown_attribute_raises_attribute_error(self):
+    with self.assertRaisesRegex(
+        AttributeError,
+        "module 'meridian.model.calibration.base' has no attribute"
+        " 'NonExistentAttr'",
+    ):
+      _ = getattr(base, "NonExistentAttr")
 
 
 if __name__ == "__main__":

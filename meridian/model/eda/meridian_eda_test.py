@@ -30,6 +30,7 @@ from meridian.data import test_utils as data_test_utils
 from meridian.model import context
 from meridian.model import model
 from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 from meridian.model.eda import constants as eda_constants
 from meridian.model.eda import eda_engine
 from meridian.model.eda import eda_outcome
@@ -2449,7 +2450,7 @@ class MeridianEdaTestWithMockEngine(backend_test_utils.MeridianTestCase):
       )
     else:
       baseline = None
-    output = calibration_base.CalibrationOutput(
+    output = calibration_experiments.CalibrationOutput(
         channel_name=channel_name,
         experiments=list(experiments),
         baseline_prior=baseline,

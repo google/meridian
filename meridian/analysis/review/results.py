@@ -31,7 +31,7 @@ from meridian.analysis.review import calibration_details_plots
 from meridian.analysis.review import calibration_overview_plots
 from meridian.analysis.review import configs
 from meridian.analysis.review import constants
-from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 from meridian.templates import formatter
 import numpy as np
 import xarray as xr
@@ -953,7 +953,7 @@ class CalibrationOverviewChannelData:
 
   channel_name: str
   spend: float
-  calibrated_output: calibration_base.CalibrationOutput | None = None
+  calibrated_output: calibration_experiments.CalibrationOutput | None = None
   calibrated_prior_dist: Any = None
   posterior_samples: np.ndarray = dataclasses.field(
       default_factory=lambda: np.array([])

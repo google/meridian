@@ -19,6 +19,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import dataclasses
 import datetime
+from typing import Any, TYPE_CHECKING
+import warnings
 
 from meridian import backend
 from meridian import constants
@@ -31,9 +33,7 @@ __all__ = [
     "CalibratedDistribution",
     "CalibratedExperiment",
     "CalibratedPriors",
-    "CalibrationData",
     "CalibrationInput",
-    "CalibrationOutput",
     "CalibrationRegistry",
     "CalibrationRegistryResult",
     "ExperimentInfo",
@@ -44,11 +44,30 @@ __all__ = [
 # Re-exported from `experiments`, which `roi` imports instead of this module to
 # avoid an import cycle.
 CalibratedExperiment = experiments.CalibratedExperiment
-CalibrationData = experiments.CalibrationData
-CalibrationOutput = experiments.CalibrationOutput
 ExperimentInfo = experiments.ExperimentInfo
 ExperimentResult = experiments.ExperimentResult
 SourceType = experiments.SourceType
+
+if TYPE_CHECKING:
+  CalibrationData = experiments.CalibrationData
+  CalibrationOutput = experiments.CalibrationOutput
+else:
+  _DEPRECATED_EXPERIMENTS_ALIASES: Mapping[str, type[Any]] = {
+      "CalibrationData": experiments.CalibrationData,
+      "CalibrationOutput": experiments.CalibrationOutput,
+  }
+
+  def __getattr__(name: str) -> Any:  # pylint: disable=invalid-name
+    if name in _DEPRECATED_EXPERIMENTS_ALIASES:
+      warnings.warn(
+          f"`meridian.model.calibration.base.{name}` is deprecated and will be"
+          " removed in a future version. Use"
+          f" `meridian.model.calibration.experiments.{name}` instead.",
+          DeprecationWarning,
+          stacklevel=2,
+      )
+      return _DEPRECATED_EXPERIMENTS_ALIASES[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -78,7 +97,7 @@ class CalibrationInput:
   baseline_prior: backend.tfd.Distribution | None = None
   adstock_decay_spec: str = constants.GEOMETRIC_DECAY
   alpha: float = calibration_constants.DEFAULT_ALPHA
-  _configs: list[CalibrationData] = dataclasses.field(
+  _configs: list[experiments.CalibrationData] = dataclasses.field(
       default_factory=list, init=False, repr=False
   )
 
@@ -119,11 +138,13 @@ class CalibrationInput:
             " failed to evaluate mean, variance, or log_prob on inputs."
         ) from e
 
-  def add_calibration_data(self, config: CalibrationData) -> None:
-    """Attaches a resolved `CalibrationData` to this channel container.
+  def add_calibration_data(
+      self, config: experiments.CalibrationData
+  ) -> None:
+    """Attaches a resolved `experiments.CalibrationData` to this container.
 
     Args:
-      config: The `CalibrationData` to attach.
+      config: The `experiments.CalibrationData` to attach.
 
     Raises:
       ValueError: If the experiment spend exceeds the total channel spend.
@@ -141,7 +162,7 @@ class CalibrationInput:
     self._configs.append(config)
 
   @property
-  def configs(self) -> Sequence[CalibrationData]:
+  def configs(self) -> Sequence[experiments.CalibrationData]:
     """The registered calibration configs."""
     return self._configs
 
@@ -151,7 +172,7 @@ class CalibrationRegistryResult:
   """Contains the calibrated distributions and diagnostic outputs from the registry."""
 
   distributions: Mapping[str, backend.tfd.Distribution]
-  outputs: Mapping[str, CalibrationOutput]
+  outputs: Mapping[str, experiments.CalibrationOutput]
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -250,7 +271,9 @@ class CalibratedDistribution(
           Sequence[backend.tfd.Distribution] | backend.tfd.Distribution
       ),
       is_calibrated: Sequence[bool],
-      calibration_outputs: Sequence[CalibrationOutput | None] | None = None,
+      calibration_outputs: (
+          Sequence[experiments.CalibrationOutput | None] | None
+      ) = None,
       validate_args: bool = False,
       allow_nan_stats: bool = True,
       name: str | None = None,
@@ -355,7 +378,9 @@ class CalibratedDistribution(
     return self._is_calibrated
 
   @property
-  def calibration_outputs(self) -> tuple[CalibrationOutput | None, ...]:
+  def calibration_outputs(
+      self,
+  ) -> tuple[experiments.CalibrationOutput | None, ...]:
     """Returns a tuple of calibration outputs for each channel."""
     return self._calibration_outputs
 

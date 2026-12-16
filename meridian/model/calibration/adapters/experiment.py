@@ -20,6 +20,7 @@ import datetime
 
 from meridian import constants
 from meridian.model.calibration import base
+from meridian.model.calibration import experiments
 
 __all__ = [
     "resolve_experiment_source",
@@ -75,11 +76,11 @@ def resolve_experiment_source(
     point_estimate_adjustment: float | None = None,
     standard_error_adjustment: float | None = None,
     source_type: base.SourceType = base.SourceType.GENERIC,
-) -> base.CalibrationData:
-  """Resolves incrementality experiment data into `meridian.model.calibration.base.CalibrationData`.
+) -> experiments.CalibrationData:
+  """Resolves incrementality experiment data into `meridian.model.calibration.experiments.CalibrationData`.
 
   This adapter translates point estimates and standard errors into generic
-  `meridian.model.calibration.base.CalibrationData` objects and converts
+  `meridian.model.calibration.experiments.CalibrationData` objects and converts
   non-revenue experiment KPIs to revenue values, if necessary.
 
   Args:
@@ -100,8 +101,8 @@ def resolve_experiment_source(
       result. Default is `base.SourceType.GENERIC`.
 
   Returns:
-    A `meridian.model.calibration.base.CalibrationData` object representing
-    the incrementality experiment data.
+    A `meridian.model.calibration.experiments.CalibrationData` object
+    representing the incrementality experiment data.
 
   Raises:
     ValueError: If any of the following are true:
@@ -116,7 +117,7 @@ def resolve_experiment_source(
       revenue_per_kpi=revenue_per_kpi,
   )
 
-  return base.CalibrationData(
+  return experiments.CalibrationData(
       experiment_result=base.ExperimentResult(
           point_estimate=point_estimate_revenue,
           standard_error=standard_error_revenue,

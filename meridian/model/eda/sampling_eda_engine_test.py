@@ -28,6 +28,7 @@ from meridian.model import context
 from meridian.model import model_test_data
 from meridian.model import prior_distribution
 from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 from meridian.model.calibration import roi
 from meridian.model.eda import constants as eda_constants
 from meridian.model.eda import eda_outcome
@@ -375,10 +376,10 @@ class SamplingEdaEngineTest(
     intermediary_dist = backend.tfd.Normal(
         backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)
     )
-    mock_output_1 = calibration_base.CalibrationOutput(
+    mock_output_1 = calibration_experiments.CalibrationOutput(
         channel_name='ch1', intermediary_prior=intermediary_dist
     )
-    mock_output_2 = calibration_base.CalibrationOutput(
+    mock_output_2 = calibration_experiments.CalibrationOutput(
         channel_name='ch2', intermediary_prior=intermediary_dist
     )
     calibrated_dist = calibration_base.CalibratedDistribution(
@@ -408,7 +409,7 @@ class SamplingEdaEngineTest(
     intermediary_dist = backend.tfd.Normal(
         backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)
     )
-    mock_output = calibration_base.CalibrationOutput(
+    mock_output = calibration_experiments.CalibrationOutput(
         channel_name=channel_name,
         intermediary_prior=intermediary_dist,
         experiments=(mock_exp,),
@@ -705,7 +706,7 @@ class SamplingEdaEngineTest(
       intermediary_dist = roi.GridDistribution(
           grid=grid, pdf=pdf, dx=dx
       )
-    mock_output = calibration_base.CalibrationOutput(
+    mock_output = calibration_experiments.CalibrationOutput(
         channel_name=channel_name,
         baseline_prior=baseline_prior,
         intermediary_prior=intermediary_dist,
@@ -1131,7 +1132,7 @@ class SamplingEdaEngineTest(
         )
     )
     pdf = np.where(np.isfinite(pdf), pdf, 0.0)
-    mock_output = calibration_base.CalibrationOutput(
+    mock_output = calibration_experiments.CalibrationOutput(
         channel_name='channel_0',
         baseline_prior=backend.tfd.LogNormal(
             backend.np_float_dtype(0.2), backend.np_float_dtype(0.9)

@@ -29,6 +29,7 @@ from meridian.analysis.review import constants as review_constants
 from meridian.analysis.review import plots
 from meridian.analysis.review import results
 from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 import numpy as np
 import xarray as xr
 
@@ -606,7 +607,7 @@ def _mock_channel_data(
     intermediary_prior = backend.tfd.Normal(
         backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)
     )
-  mock_output = calibration_base.CalibrationOutput(
+  mock_output = calibration_experiments.CalibrationOutput(
       channel_name=channel_name,
       experiments=experiments,
       intermediary_prior=intermediary_prior,
@@ -2367,7 +2368,7 @@ class CalibrationOverviewCardTest(parameterized.TestCase):
     self.assertNotIn(_OVERVIEW_LIMIT_MESSAGE, html)
 
   def test_create_calibration_overview_card_html_experiments_none(self):
-    mock_output = calibration_base.CalibrationOutput(
+    mock_output = calibration_experiments.CalibrationOutput(
         channel_name="ch_0",
         experiments=None,  # pyrefly: ignore[bad-argument-type]
         intermediary_prior=backend.tfd.Normal(

@@ -165,7 +165,9 @@ class OptimizationGrid:
   selected_times: Sequence[str] | None
   max_frequency: float | None = None
   changepoint_effect: (
-      changepoint_effects.ChangepointEffect
+      changepoint_effects.Latest
+      | changepoint_effects.History
+      | changepoint_effects.Interval
       | Mapping[str, changepoint_effects.Interval]
       | None
   ) = None
@@ -1699,7 +1701,9 @@ class BudgetOptimizer:
       optimization_grid: OptimizationGrid | None = None,
       *,
       changepoint_effect: (
-          changepoint_effects.ChangepointEffect
+          changepoint_effects.Latest
+          | changepoint_effects.History
+          | changepoint_effects.Interval
           | Mapping[str, changepoint_effects.Interval]
           | None
       ) = None,
@@ -2372,7 +2376,9 @@ class BudgetOptimizer:
       batch_size: int = c.DEFAULT_BATCH_SIZE,
       *,
       changepoint_effect: (
-          changepoint_effects.ChangepointEffect
+          changepoint_effects.Latest
+          | changepoint_effects.History
+          | changepoint_effects.Interval
           | Mapping[str, changepoint_effects.Interval]
           | None
       ) = None,

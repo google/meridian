@@ -87,6 +87,7 @@ else:  # pylint: disable=unreachable
 
 # pylint: disable=g-import-not-at-top
 from meridian.model.calibration import constants as calibration_constants
+from meridian.model.calibration import experiments
 from meridian.model.calibration import prior_builder
 import meridian.model.calibration.adapters.meridian_geox as geox_adapter
 
@@ -503,7 +504,7 @@ class CalibrationBuilderTest(parameterized.TestCase):
     self.assertEqual(result, builder)
     container = builder._container_by_channel["Search"]
     self.assertLen(container.configs, 1)
-    self.assertIsInstance(container.configs[0], base.CalibrationData)
+    self.assertIsInstance(container.configs[0], experiments.CalibrationData)
     self.assertEqual(builder._registry._inputs, [container])
 
   @unittest.skipIf(not _HAS_GEOX, "meridian_geox is not installed")
@@ -525,7 +526,7 @@ class CalibrationBuilderTest(parameterized.TestCase):
     self.assertLen(container.configs, 2)
     self.assertEqual(
         [type(s) for s in container.configs],
-        [base.CalibrationData, base.CalibrationData],
+        [experiments.CalibrationData, experiments.CalibrationData],
     )
     self.assertEqual(builder._registry._inputs, [container])
 
@@ -578,14 +579,14 @@ class CalibrationBuilderTest(parameterized.TestCase):
 
     container = builder._container_by_channel["Search"]
     config1 = container.configs[0]
-    self.assertIsInstance(config1, base.CalibrationData)
+    self.assertIsInstance(config1, experiments.CalibrationData)
     self.assertEqual(
         config1.experiment_result.point_estimate,
         2.5,
         msg="The first config should match REVENUE.",
     )
     config2 = container.configs[1]
-    self.assertIsInstance(config2, base.CalibrationData)
+    self.assertIsInstance(config2, experiments.CalibrationData)
     self.assertEqual(
         config2.experiment_result.point_estimate,
         5.0,
@@ -646,10 +647,10 @@ class CalibrationBuilderTest(parameterized.TestCase):
     container = builder._container_by_channel["Search"]
     self.assertLen(container.configs, 2)
     config1 = container.configs[0]
-    self.assertIsInstance(config1, base.CalibrationData)
+    self.assertIsInstance(config1, experiments.CalibrationData)
     self.assertEqual(config1.experiment_result.point_estimate, 2.5)
     config2 = container.configs[1]
-    self.assertIsInstance(config2, base.CalibrationData)
+    self.assertIsInstance(config2, experiments.CalibrationData)
     self.assertEqual(config2.experiment_result.point_estimate, 5.0)
 
   @unittest.skipIf(not _HAS_GEOX, "meridian_geox is not installed")
@@ -705,7 +706,7 @@ class CalibrationBuilderTest(parameterized.TestCase):
     container = builder._container_by_channel["Search"]
     resolved = container.configs
 
-    expected = base.CalibrationData(
+    expected = experiments.CalibrationData(
         experiment_result=base.ExperimentResult(
             point_estimate=2.5, standard_error=0.5
         ),
@@ -801,7 +802,7 @@ class CalibrationBuilderTest(parameterized.TestCase):
     self.assertLen(container.configs, expected_source_count)
     self.assertEqual(
         [type(s) for s in container.configs],
-        [base.CalibrationData] * expected_source_count,
+        [experiments.CalibrationData] * expected_source_count,
     )
 
   @parameterized.named_parameters(
@@ -980,7 +981,7 @@ class CalibrationBuilderTest(parameterized.TestCase):
     self.assertLen(container.configs, expected_source_count)
     self.assertEqual(
         [type(s) for s in container.configs],
-        [base.CalibrationData] * expected_source_count,
+        [experiments.CalibrationData] * expected_source_count,
     )
 
   def test_with_incrementality_experiment_result_integration_resolves_configs(
@@ -1007,7 +1008,7 @@ class CalibrationBuilderTest(parameterized.TestCase):
     container = builder._container_by_channel["Search"]
     resolved = container.configs
 
-    expected = base.CalibrationData(
+    expected = experiments.CalibrationData(
         experiment_result=base.ExperimentResult(
             point_estimate=5.0, standard_error=1.0
         ),
@@ -1987,7 +1988,7 @@ class CalibrationBuilderTest(parameterized.TestCase):
         loc=backend.cast(1.0, backend.float_dtype),
         scale=backend.cast(0.5, backend.float_dtype),
     )
-    mock_output = base.CalibrationOutput(
+    mock_output = experiments.CalibrationOutput(
         channel_name="Search",
         intermediary_prior=mock_dist,
         experiments=[],
@@ -2044,7 +2045,7 @@ class CalibrationBuilderTest(parameterized.TestCase):
         loc=backend.cast(1.0, backend.float_dtype),
         scale=backend.cast(0.5, backend.float_dtype),
     )
-    mock_output = base.CalibrationOutput(
+    mock_output = experiments.CalibrationOutput(
         channel_name="RF_Target",
         intermediary_prior=mock_dist,
         experiments=[],

@@ -20,6 +20,7 @@ from absl.testing import absltest
 from absl.testing import parameterized
 from meridian import constants
 from meridian.model.calibration import base
+from meridian.model.calibration import experiments
 from meridian.model.calibration.adapters import experiment as experiment_adapter
 
 
@@ -36,7 +37,7 @@ class ExperimentAdapterTest(parameterized.TestCase):
         experiment_end_date=datetime.date(2026, 1, 10),
     )
 
-    expected = base.CalibrationData(
+    expected = experiments.CalibrationData(
         experiment_result=base.ExperimentResult(
             point_estimate=2.5, standard_error=0.5
         ),
@@ -59,7 +60,7 @@ class ExperimentAdapterTest(parameterized.TestCase):
         experiment_end_date=datetime.date(2026, 1, 10),
     )
 
-    expected = base.CalibrationData(
+    expected = experiments.CalibrationData(
         experiment_result=base.ExperimentResult(
             point_estimate=5.0, standard_error=1.0
         ),

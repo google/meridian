@@ -33,6 +33,7 @@ from meridian.model import context
 from meridian.model import prior_distribution
 from meridian.model import spec as model_spec_module
 from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 import numpy as np
 import xarray as xr
 
@@ -1343,7 +1344,7 @@ class CalibrationRecommendationReviewerTest(parameterized.TestCase):
     self._prior = mock.create_autospec(
         prior_distribution.PriorDistribution, spec_set=False, instance=True
     )
-    calibrated_output = calibration_base.CalibrationOutput(
+    calibrated_output = calibration_experiments.CalibrationOutput(
         channel_name='calibrated_channel',
         baseline_prior=None,
         intermediary_prior=backend.tfd.Normal(
@@ -1451,7 +1452,7 @@ class CalibrationRecommendationReviewerTest(parameterized.TestCase):
     type(self._model_context).n_rf_channels = mock.PropertyMock(return_value=1)
 
     # Setup Calibrated Distribution for RF
-    rf_output = calibration_base.CalibrationOutput(
+    rf_output = calibration_experiments.CalibrationOutput(
         channel_name='calibrated_rf_channel',
         baseline_prior=None,
         intermediary_prior=backend.tfd.Normal(
@@ -1756,7 +1757,7 @@ class CalibrationOverviewDataTest(CalibrationRecommendationReviewerTest):
           prior_dist = backend.tfd.Normal(
               backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)
           )
-          mock_out = calibration_base.CalibrationOutput(
+          mock_out = calibration_experiments.CalibrationOutput(
               channel_name=ch,
               baseline_prior=None,
               intermediary_prior=prior_dist,
@@ -1869,7 +1870,7 @@ def _calibrated_roi_prior(
         point_estimate=1.0, standard_error=0.2
     )
     outputs.append(
-        calibration_base.CalibrationOutput(
+        calibration_experiments.CalibrationOutput(
             channel_name=channel,
             baseline_prior=None,
             intermediary_prior=_roi_prior(),

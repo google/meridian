@@ -17,6 +17,7 @@
 import altair as alt
 from meridian.analysis.review import constants
 from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 from meridian.model.eda import calibration_plots
 from meridian.model.eda import constants as eda_constants
 import numpy as np
@@ -247,7 +248,7 @@ def _build_single_experiment_adjustment_chart(
 
 def build_calibration_details_chart(
     channel_name: str,
-    calibrated_output: calibration_base.CalibrationOutput | None,
+    calibrated_output: calibration_experiments.CalibrationOutput | None,
     *,
     limit_experiments: int | None = constants.MAX_EXPERIMENTS_FOR_DETAILS_CARD,
     sort_experiments: bool = True,

@@ -27,6 +27,7 @@ from meridian import constants
 from meridian.model import prior_distribution
 from meridian.model import spec
 from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 import numpy as np
 import pandas as pd
 
@@ -835,7 +836,7 @@ class ModelSpecTest(parameterized.TestCase):
       prior_type: str = "dataclass",
       has_uncalibrated_channel: bool = False,
   ):
-    cal_output = calibration_base.CalibrationOutput(
+    cal_output = calibration_experiments.CalibrationOutput(
         channel_name="Search",
         intermediary_prior=backend.tfd.Normal(
             backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)
@@ -985,7 +986,7 @@ class ModelSpecTest(parameterized.TestCase):
       spec_max_lag,
       error_message,
   ):
-    cal_output = calibration_base.CalibrationOutput(
+    cal_output = calibration_experiments.CalibrationOutput(
         channel_name=channel_name,
         intermediary_prior=backend.tfd.Normal(
             backend.np_float_dtype(0.0), backend.np_float_dtype(1.0)

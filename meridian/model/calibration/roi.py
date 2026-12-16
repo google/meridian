@@ -271,7 +271,7 @@ def _get_adjusted_mean_and_std(
   """Applies adjustments to compute the calibrated mean and standard deviation.
 
   Args:
-    cfg: The `meridian.model.calibration.base.CalibrationData` config,
+    cfg: The `meridian.model.calibration.experiments.CalibrationData` config,
       containing experiment result and user-specified adjustment factors.
     gamma: The point estimate adjustment factor.
     tau: The total standard error adjustment factor.
@@ -963,8 +963,8 @@ def get_calibrated_roi_prior(
 
   Args:
     calibration_data: A sequence of
-      `meridian.model.calibration.base.CalibrationData` objects, each containing
-      an experiment result and associated experiment information.
+      `meridian.model.calibration.experiments.CalibrationData` objects, each
+      containing an experiment result and associated experiment information.
     channel_name: The name of the channel to calibrate.
     total_channel_spend: The total spend of the channel in the Meridian model.
     last_modeled_date: The last date of the modeled period in the Meridian
@@ -986,8 +986,9 @@ def get_calibrated_roi_prior(
       - calibrated_prior: A `tfd.Distribution` representing the calibrated ROI
         prior.
       - calibration_output: A
-        `meridian.model.calibration.base.CalibrationOutput` object containing
-        output diagnostics, baseline prior, and calibrated experiments.
+        `meridian.model.calibration.experiments.CalibrationOutput` object
+        containing output diagnostics, baseline prior, and calibrated
+        experiments.
 
   Raises:
     ValueError: If any of the following are true:

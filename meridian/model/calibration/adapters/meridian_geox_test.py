@@ -28,6 +28,7 @@ from absl.testing import absltest
 from absl.testing import parameterized
 from meridian import constants
 from meridian.model.calibration import base
+from meridian.model.calibration import experiments
 import pandas as pd
 
 
@@ -242,7 +243,7 @@ class MeridianGeoXAdapterTest(parameterized.TestCase):
         revenue_per_kpi=None,
     )
 
-    expected = base.CalibrationData(
+    expected = experiments.CalibrationData(
         experiment_result=base.ExperimentResult(
             point_estimate=2.5, standard_error=0.5
         ),
@@ -264,7 +265,7 @@ class MeridianGeoXAdapterTest(parameterized.TestCase):
         revenue_per_kpi=2.0,
     )
 
-    expected = base.CalibrationData(
+    expected = experiments.CalibrationData(
         experiment_result=base.ExperimentResult(
             point_estimate=5.0, standard_error=1.0
         ),

@@ -25,6 +25,7 @@ from meridian.analysis.review import calibration_overview_plots
 from meridian.analysis.review import constants
 from meridian.analysis.review import results
 from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 from meridian.model.eda import calibration_plots
 from meridian.model.eda import constants as eda_constants
 import numpy as np
@@ -99,7 +100,7 @@ def _create_mock_channel_data(
           )
       ]
 
-    mock_output = calibration_base.CalibrationOutput(
+    mock_output = calibration_experiments.CalibrationOutput(
         channel_name=channel_name,
         baseline_prior=mock_prior if has_baseline_prior else None,
         intermediary_prior=mock_prior,

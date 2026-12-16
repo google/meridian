@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Experiment data structures for Meridian's calibration framework.
+"""Public experiment data structures for Meridian's calibration framework.
 
-They live outside `base` so that `roi`, which `base` imports, doesn't import
-`base` back. `base` re-exports every name here, so `base.CalibrationData` and
-the other names keep working.
+This is the public module for calibration dataclasses such as `CalibrationData`
+and `CalibrationOutput`. `meridian.model.calibration.base.CalibrationData` and
+`meridian.model.calibration.base.CalibrationOutput` are deprecated aliases that
+emit a `DeprecationWarning`.
 """
 
 from __future__ import annotations

@@ -19,7 +19,7 @@ from typing import cast
 import altair as alt
 from meridian import backend
 from meridian.analysis.review import constants
-from meridian.model.calibration import base as calibration_base
+from meridian.model.calibration import experiments as calibration_experiments
 from meridian.model.eda import calibration_plots
 from meridian.model.eda import constants as eda_constants
 import numpy as np
@@ -34,7 +34,7 @@ _create_roi_grid = calibration_plots.create_roi_grid
 
 
 def build_calibration_overview_chart(
-    calibrated_output: calibration_base.CalibrationOutput | None,
+    calibrated_output: calibration_experiments.CalibrationOutput | None,
     calibrated_prior_dist: backend.tfd.Distribution | None,
     posterior_samples: np.ndarray | None = None,
     *,

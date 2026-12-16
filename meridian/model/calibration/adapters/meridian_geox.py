@@ -21,6 +21,7 @@ import datetime
 from typing import TYPE_CHECKING
 
 from meridian.model.calibration import base
+from meridian.model.calibration import experiments
 from meridian.model.calibration.adapters import experiment as experiment_adapter
 
 if TYPE_CHECKING:
@@ -117,12 +118,12 @@ def resolve_meridian_geox_source(
     revenue_per_kpi: float | None = None,
     point_estimate_adjustment: float | None = None,
     standard_error_adjustment: float | None = None,
-) -> base.CalibrationData:
+) -> experiments.CalibrationData:
   """Resolves Meridian GeoX experiment results into generic calibration data.
 
   This adapter translates `meridian_geox.api.AnalysisResult` objects and KPI
   type information into generic
-  `meridian.model.calibration.base.CalibrationData` objects and performs
+  `meridian.model.calibration.experiments.CalibrationData` objects and performs
   necessary KPI conversions. For weekly GeoX experiments (where
   `analysis_end_date` marks the start of the final week), `experiment_end_date`
   is extended by `interval_days - 1` days to cover the full final period.
@@ -138,8 +139,8 @@ def resolve_meridian_geox_source(
     standard_error_adjustment: The optional standard error (tau) adjustment.
 
   Returns:
-    A `meridian.model.calibration.base.CalibrationData` object representing
-    the Meridian GeoX experiment data.
+    A `meridian.model.calibration.experiments.CalibrationData` object
+    representing the Meridian GeoX experiment data.
 
   Raises:
     ImportError: If the 'meridian_geox' library is not installed.
