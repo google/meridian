@@ -391,6 +391,8 @@ class AKS:
         `required_knots` is empty or None.
       ValueError: If the allowed range of internal knots does not contain any of
         the available knot lengths.
+      ValueError: If the adaptive ridge procedure in `aspline` fails to converge
+        for all penalty values within its maximum number of iterations.
     """
 
     if base_penalty is None:
@@ -632,6 +634,11 @@ class AKS:
         aic: A list of AIC values for every value of penalty.
         bic: A list of BIC values for every value of penalty.
         ebic: A list of EBIC values for every value of penalty.
+
+    Raises:
+      ValueError: If `x` or `y` is not 1-dimensional, or if the adaptive ridge
+        procedure fails to converge across all penalty values within
+        `max_iterations`.
     """
     if x.ndim != 1 or y.ndim != 1:
       raise ValueError(
@@ -709,6 +716,15 @@ class AKS:
       if index_penalty > len(penalty) - 1:
         break
       old_sel = sel
+
+    if index_penalty < len(penalty):
+      raise ValueError(
+          'Automatic Knot Selection (AKS) did not converge across all'
+          f' {len(penalty)} penalty values within a shared budget of'
+          f' {max_iterations} iterations ({index_penalty}/{len(penalty)}'
+          ' converged). Disable AKS (`enable_aks=False`) and specify `knots`'
+          ' manually.'
+      )
 
     sel_mat = np.round(np.stack(sel_ls, axis=-1), 1)  # pyrefly: ignore[no-matching-overload]
     return {

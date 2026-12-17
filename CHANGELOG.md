@@ -23,6 +23,12 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Raise an informative `ValueError` in `AKS.aspline()` when Automatic Knot
+    Selection fails to converge across all penalty values within
+    `max_iterations`, instead of failing later with an opaque NumPy shape or
+    type error. The error message advises disabling AKS (`enable_aks=False`)
+    and specifying `knots` manually. Converging models are unaffected.
+
 ## [2.3.0] - 2026-12-15
 
 *   Add `MultiModelBudgetOptimizer` in `meridian.analysis.multi_model_optimizer`

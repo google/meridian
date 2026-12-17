@@ -950,6 +950,75 @@ class AKSTest(parameterized.TestCase):
           x, y, np.array([1.0, 3, 15]), np.array([-10, 50, 0])
       )
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="zero_penalties_converged",
+          penalty=np.array([0.1, 1.0, 10.0]),
+          max_iterations=0,
+          expected_regex=(
+              r"Automatic Knot Selection \(AKS\) did not converge across all 3"
+              r" penalty values within a shared budget of 0 iterations \(0/3"
+              r" converged\)\. Disable AKS \(`enable_aks=False`\) and specify"
+              r" `knots` manually\."
+          ),
+      ),
+      dict(
+          testcase_name="insufficient_iterations",
+          penalty=np.logspace(-1, 2, 20),
+          max_iterations=15,
+          expected_regex=(
+              r"Automatic Knot Selection \(AKS\) did not converge across all 20"
+              r" penalty values within a shared budget of 15 iterations"
+              r" \(\d+/20 converged\)\. Disable AKS \(`enable_aks=False`\) and"
+              r" specify `knots` manually\."
+          ),
+      ),
+  )
+  def test_aspline_non_convergence_raises(
+      self, penalty, max_iterations, expected_regex
+  ):
+    x = np.array([0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+    y = np.array([10, 2, 3, 4, 50, 6, 30, 4, 5, 6, 3, 4, 5, 6, 6])
+    input_knots = np.array([1.0, 3, 15])
+    dummy_data = test_utils.sample_input_data_from_dataset(
+        test_utils.random_dataset(
+            n_geos=2,
+            n_times=10,
+            n_media_times=10,
+            n_controls=2,
+            n_media_channels=1,
+        ),
+        "non_revenue",
+    )
+    with self.assertRaisesRegex(ValueError, expected_regex):
+      knots.AKS(dummy_data).aspline(
+          x, y, input_knots, penalty, max_iterations=max_iterations
+      )
+
+  def test_aks_non_convergence_raises(self):
+    data = test_utils.sample_input_data_from_dataset(
+        test_utils.random_dataset(
+            n_geos=1,
+            n_times=10,
+            n_media_times=10,
+            n_controls=1,
+            n_media_channels=1,
+        ),
+        "non_revenue",
+    )
+    aks_obj = knots.AKS(data)
+    # More penalty values than aspline's default max_iterations (1000) cannot
+    # all converge within the shared iteration budget.
+    base_penalty = np.logspace(-1, 2, 1001)
+    with self.assertRaisesRegex(
+        ValueError,
+        r"Automatic Knot Selection \(AKS\) did not converge across all 1001"
+        r" penalty values within a shared budget of 1000 iterations"
+        r" \(\d+/1001 converged\)\. Disable AKS \(`enable_aks=False`\) and"
+        r" specify `knots` manually\.",
+    ):
+      aks_obj.automatic_knot_selection(base_penalty=base_penalty)
+
   def test_user_provided_base_penalty(self):
     data = test_utils.sample_input_data_from_dataset(
         test_utils.random_dataset(
