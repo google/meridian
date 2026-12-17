@@ -959,7 +959,10 @@ experiments usually span both sections.
         formalize the assignment mechanism P(Z|X), generate design-aware placebo
         vectors, compute the empirical null distribution of placebo test
         statistics, and calculate exact p-values (optionally studentized by
-        pretest RMSE) and confidence intervals by p-value inversion.)
+        pretest RMSE) and confidence intervals by p-value inversion. Also
+        explains why confidence intervals can exclude the point estimate when
+        placebo results aren't centered at zero, and describes the
+        `use_absolute_placebo_statistics` option.)
     *   `https://developers.google.com/meridian/geox/analysis-outputs`
         (Describes the numerical metrics and charts returned after a GeoX
         analysis. `geox.analyze` returns an `AnalysisResult` whose `results` map
@@ -1000,10 +1003,11 @@ experiments usually span both sections.
         `design_implied_cpic`), `Design`, `PerCellDesign`, `run_design()`,
         `compare_designs()`, `concat_design_reports()`, `plot_design()`.
         Analysis module: `AnalysisConfig` (`pretest_end_date`,
-        `n_placebo_candidates`, `n_top_placebos`, `min_placebo_r2`),
-        `AnalysisResult`, `AnalysisMetrics`, `Estimate`, `DescriptiveMetrics`
-        (`estimated_bau_spend`), `analyze()`, `plot_analysis()`. Data quality
-        module: `QualityCheckConfig`, `QualityCheckResult`,
-        `check_design_data_quality()`, `check_analysis_data_quality()`.)
+        `n_placebo_candidates`, `n_top_placebos`, `min_placebo_r2`,
+        `use_absolute_placebo_statistics`), `AnalysisResult`, `AnalysisMetrics`,
+        `Estimate`, `DescriptiveMetrics` (`estimated_bau_spend`), `analyze()`,
+        `plot_analysis()`. Data quality module: `QualityCheckConfig`,
+        `QualityCheckResult`, `check_design_data_quality()`,
+        `check_analysis_data_quality()`.)
 
 TREAT THE ABOVE MAPPING AS A GUIDE, NOT AN EXHAUSTIVE LIST.
