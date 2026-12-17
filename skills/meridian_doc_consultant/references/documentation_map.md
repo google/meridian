@@ -773,9 +773,10 @@ experiments usually span both sections.
         shared control group, flexible constraints such as excluding geos, and
         Meridian MMM integration for calibration priors. Outlines the user
         journey: optional MMM-suggested experiment, pretest data collection
-        (daily geo-level KPI and spend), study design, implementation, results
-        data collection with optional cooldown, counterfactual analysis via
-        time-based regression, and optional MMM calibration.)
+        (daily or weekly geo-level KPI and spend), study design, implementation,
+        results data collection at the same granularity with optional cooldown,
+        counterfactual analysis via time-based regression, and optional MMM
+        calibration.)
     *   `https://developers.google.com/meridian/geox/glossary` (Defines key GeoX
         terms: Alpha (significance level, Type I error), Conversion (primary
         KPI), Cooldown (post-test delayed impact period), Cost per incremental
@@ -789,7 +790,10 @@ experiments usually span both sections.
         questions. Covers GeoX versus user-based lift and legacy TBRMM (GeoX
         uses out-of-sample validation and placebo testing, hence higher budget
         and MDE recommendations, plus `compare_designs`), data rules (no
-        negative net revenue, daily data only, single `conversions` KPI, spend
+        negative net revenue, daily default or native weekly via
+        `time_granularity=TimeGranularity.WEEKLY` in `DesignConfig` with
+        same-weekday week-start dates, >= 2-week duration, >= 3N weeks pretest,
+        avoid disaggregating weekly rows, single `conversions` KPI, spend
         mandatory for go-dark and heavy-up, preserve ZIP leading zeros), forcing
         geos with `included_control_geos` and `excluded_geos` in `Constraints`
         (force-to-treatment unsupported), minimum 10 geos and random sampling
@@ -828,18 +832,21 @@ experiments usually span both sections.
         budgets), and Heavy-up (increased spend +X% versus BAU, for marginal
         returns or when spend is too low to power go-dark).)
     *   `https://developers.google.com/meridian/geox/prepare-your-pretest-data`
-        (Specifies pretest data requirements for GeoX design: daily geo-level
-        time series of conversions and spend as a Pandas DataFrame with `date`,
-        `location`, `conversions`, and optional `spend` columns (`spend_cell_1`,
-        `spend_cell_2` for multi-cell). Spend is mandatory for go-dark and
-        heavy-up, not for holdback. Requires at least 3*N days of history where
-        N is the test duration, or a year or more for seasonal businesses.
-        Conversion metric must be absolute (not ROAS ratios), raw and
-        unattributed, non-negative (avoid net revenue). Weekly data unsupported;
-        for volatile data extend duration, use shallower KPIs, or raise
-        `max_conversions_percent`. Only one primary KPI per run; secondary KPIs
-        analyzed post-test via `analyze`. Mentions Google Ads API and MMM Data
-        Platform for spend pulls.)
+        (Specifies pretest data requirements for GeoX design: daily (default) or
+        weekly geo-level time series of conversions and spend as a Pandas
+        DataFrame with `date`, `location`, `conversions`, and optional `spend`
+        columns (`spend_cell_1`, `spend_cell_2` for multi-cell). Spend is
+        mandatory for go-dark and heavy-up, not for holdback. Requires at least
+        3*N periods (days or weeks) of history where N is the test duration, or
+        a year or more for seasonal businesses. Conversion metric must be
+        absolute (not ROAS ratios), raw and unattributed, non-negative (avoid
+        net revenue). Weekly (`TimeGranularity.WEEKLY` in `DesignConfig`,
+        `meridian-geox` > 1.0.1) uses same-weekday week-start dates, duration >=
+        2 weeks, and >= 3N pretest weeks; don't disaggregate weekly rows into
+        daily; for volatile data extend duration, use shallower KPIs, aggregate
+        to weekly, or raise `max_conversions_percent`. Only one primary KPI per
+        run; secondary KPIs analyzed post-test via `analyze`. Mentions Google
+        Ads API and MMM Data Platform for spend pulls.)
     *   `https://developers.google.com/meridian/geox/design-methodology`
         (Explains how GeoX generates and selects designs. Stratified sampling
         partitions geos into strata via k-means clustering (default four
@@ -855,16 +862,18 @@ experiments usually span both sections.
         across six steps.)
     *   `https://developers.google.com/meridian/geox/config-your-preferred-design`
         (Step-by-step guide to configuring a GeoX design with
-        `geox.DesignConfig` (`experiment_duration`, `cell_count`,
-        `experiment_types`, `methodology` such as `Methodology.TBR`,
-        `geo_assignment_rule`, `design_output_count`, optional `alpha` default
-        0.10, `power` default 80%, `cost_per_incremental_conversion` for
-        holdback only, `min_r2` default 0.8), `geox.Constraints`
-        (`budget_constraint` with `geox.Budget`, `excluded_geos`,
-        `excluded_dates`, `budget_percent`, `max_conversions_percent` default
-        30%), and `geox.run_design()` returning designs ranked by MDE. Covers
-        evaluating R-squared >= 0.8 and A/A p-value > alpha, troubleshooting A/A
-        failures by excluding anomalies or extending history from 3N to 6N,
+        `geox.DesignConfig` (`experiment_duration` in whole weeks >= 2 weeks for
+        weekly, keyword-only `time_granularity` default
+        `TimeGranularity.DAILY`/`WEEKLY`, `cell_count`, `experiment_types`,
+        `methodology` such as `Methodology.TBR`, `geo_assignment_rule`,
+        `design_output_count`, optional `alpha` default 0.10, `power` default
+        80%, `cost_per_incremental_conversion` for holdback only, `min_r2`
+        default 0.8), `geox.Constraints` (`budget_constraint` with
+        `geox.Budget`, `excluded_geos`, `excluded_dates` (week-start for
+        weekly), `budget_percent`, `max_conversions_percent` default 30%), and
+        `geox.run_design()` returning designs ranked by MDE. Covers evaluating
+        R-squared >= 0.8 and A/A p-value > alpha, troubleshooting A/A failures
+        by excluding anomalies or extending history from 3N to 6N,
         `geox.plot_design()`, `export_to_json()` and `load_from_json()`, and
         multi-cell budget-neutral designs with `GO_DARK` and `HEAVY_UP` cells
         using `budget_pct`.)
@@ -918,10 +927,14 @@ experiments usually span both sections.
         (Step-by-step code workflow for running a GeoX analysis. Load the saved
         design with `geox.Design.load_from_json()` to reuse the exact treatment
         and control geo assignments. Prepare conversion and spend data in the
-        same format as pretest data but covering both pretest and test periods.
-        Define `geox.AnalysisConfig` with `design`, `analysis_start_date`, and
+        same format and granularity (daily or weekly, same-weekday week-start)
+        as pretest data but covering both pretest and test periods. Define
+        `geox.AnalysisConfig` with `design`, `analysis_start_date`, and
         `analysis_end_date`; the date range must encompass the full test period
-        and `analysis_end_date` can be extended to include a cooldown. Call
+        and `analysis_end_date` can be extended to include a cooldown. For
+        weekly designs, `geox.analyze()` inherits `time_granularity` from
+        `loaded_design`, start/end dates take week-start dates, and Meridian MMM
+        calibration adds 6 days (`google-meridian` >= 2.3.0). Call
         `geox.analyze(analysis_data, analysis_config)` to get point estimates
         and confidence intervals via `analysis_result.results`.)
     *   `https://developers.google.com/meridian/geox/counterfactual-modeling`
@@ -943,10 +956,10 @@ experiments usually span both sections.
         Mathematical formulation: group aggregation, OLS fit of treatment
         average = alpha + beta * control average with a non-negativity
         constraint (beta >= 0), no distributional assumptions on residuals
-        (uncertainty via non-parametric placebo inference), daily pointwise
-        lift, and cumulative incremental conversions scaled by the number of
-        treatment geos. For go-dark experiments the effect is negated; heavy-up
-        and holdback use it directly.)
+        (uncertainty via non-parametric placebo inference), per-period (daily or
+        weekly) pointwise lift, and cumulative incremental conversions scaled by
+        the number of treatment geos. For go-dark experiments the effect is
+        negated; heavy-up and holdback use it directly.)
     *   `https://developers.google.com/meridian/geox/robust-inference` (Explains
         design-aware inference for determining whether observed lift is
         statistically significant. GeoX geo assignment comes from constrained
@@ -969,19 +982,22 @@ experiments usually span both sections.
         equivalent to iROAS with revenue), each as an `Estimate` with
         `point_estimate`, `lower_bound`, `upper_bound`, and `p_value` from
         design-aware placebo inference. `geox.plot_analysis(analysis_result)`
-        produces four charts per cell: observed versus counterfactual daily
-        conversions, pointwise differences, cumulative lift, and cumulative
-        iCPD. Pretest series should closely align, with deviation appearing in
-        the test period.)
+        produces four charts per cell: observed versus counterfactual (daily or
+        weekly) conversions, pointwise differences, cumulative lift, and
+        cumulative iCPD. Pretest series should closely align, with deviation
+        appearing in the test period.)
     *   `https://developers.google.com/meridian/geox/data-validation-and-quality-checks`
         (Explains GeoX built-in data checks: validation checks raise
         `ValueError` and halt, while quality checks log warnings and return a
-        `QualityCheckResult`. Thresholds (30% missing days, 500 geos, 50% zero
-        conversions) are hardcoded. Baseline validations require `date`,
+        `QualityCheckResult`. Thresholds (30% missing periods, 500 geos, 50%
+        zero conversions) are hardcoded. Baseline validations require `date`,
         `location`, `conversions` columns, non-negative `spend`, positive total
-        conversions, and daily (not weekly) granularity. `geox.run_design()`
-        requires pretest length at least 3x `experiment_duration`, at least `2 *
-        (cell_count + 1)` geos, `alpha` and `power` in (0,1),
+        conversions, and granularity matching `DesignConfig.time_granularity`
+        (`TimeGranularity.DAILY` 1-day default or `TimeGranularity.WEEKLY` 7-day
+        same-weekday intervals). `geox.run_design()` requires
+        `experiment_duration` >= 2 periods (whole weeks for weekly), pretest
+        length >= 3x `experiment_duration` (in periods), at least
+        `2 * (cell_count + 1)` geos, `alpha` and `power` in (0,1),
         `max_conversions_percent` below 0.5, `spend` or `spend_cell_N` columns
         for `GO_DARK` and `HEAVY_UP`, and positive
         `cost_per_incremental_conversion` for `HOLDBACK`. `geox.analyze()`
@@ -989,21 +1005,25 @@ experiments usually span both sections.
         controls `exclude_geos_no_response` and `exclude_outlier_dates`.)
     *   `https://developers.google.com/meridian/geox/api-reference` (Complete
         API reference for the `meridian_geox` package. Design module:
-        `DesignConfig` (`experiment_duration`, `experiment_types`
+        `DesignConfig` (`experiment_duration`, keyword-only `time_granularity`
+        default `TimeGranularity.DAILY`/`WEEKLY`, `experiment_types`
         HOLDBACK/GO_DARK/HEAVY_UP, `methodology` TBR, `geo_assignment_rule`
         RANDOM/STRATIFIED_SAMPLING, `cell_count`, `alpha` default 0.1, `power`
         0.8, `test_type`, `cost_per_incremental_conversion`, advanced
-        `n_candidates`, `min_r2`, `num_strata`), `Budget` (`budget`,
-        `budget_pct`), `Constraints` (`included_control_geos`, `excluded_geos`,
-        `excluded_dates`, `budget_constraint`, `max_conversions_percent` 0.3),
+        `n_candidates`, `min_r2`, `num_strata`), `TimeGranularity` (`DAILY`,
+        `WEEKLY`), `Budget` (`budget`, `budget_pct`), `Constraints`
+        (`included_control_geos`, `excluded_geos`, `excluded_dates` (week-start
+        for weekly), `budget_constraint`, `max_conversions_percent` 0.3),
         `DesignSet` metrics (`mde`, `mde_abs`, `r2`, `p_value (AA)`,
         `design_implied_cpic`), `Design`, `PerCellDesign`, `run_design()`,
         `compare_designs()`, `concat_design_reports()`, `plot_design()`.
-        Analysis module: `AnalysisConfig` (`pretest_end_date`,
-        `n_placebo_candidates`, `n_top_placebos`, `min_placebo_r2`),
-        `AnalysisResult`, `AnalysisMetrics`, `Estimate`, `DescriptiveMetrics`
-        (`estimated_bau_spend`), `analyze()`, `plot_analysis()`. Data quality
-        module: `QualityCheckConfig`, `QualityCheckResult`,
-        `check_design_data_quality()`, `check_analysis_data_quality()`.)
+        Analysis module: `AnalysisConfig`
+        (`analysis_start_date`/`analysis_end_date` week-start for weekly,
+        `pretest_end_date`, `n_placebo_candidates`, `n_top_placebos`,
+        `min_placebo_r2`), `AnalysisResult`, `AnalysisMetrics`, `Estimate`,
+        `DescriptiveMetrics` (`estimated_bau_spend`), `analyze()`,
+        `plot_analysis()`. Data quality module: `QualityCheckConfig`,
+        `QualityCheckResult`, `check_design_data_quality()`,
+        `check_analysis_data_quality()`.)
 
 TREAT THE ABOVE MAPPING AS A GUIDE, NOT AN EXHAUSTIVE LIST.
