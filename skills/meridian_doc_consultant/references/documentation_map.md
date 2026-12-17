@@ -811,6 +811,19 @@ experiments usually span both sections.
         development version from the GitHub repository. Points to
         getting-started Colabs with sample data in the meridian-geox GitHub
         repo.)
+    *   `https://developers.google.com/meridian/geox/agent-skills` (Describes
+        Meridian GeoX's six Agent Skills (open Agent Skills specification) for
+        AI coding assistants: `meridian-geox-doc-consultant`,
+        `meridian-geox-data-prep`, `meridian-geox-design`,
+        `meridian-geox-implementation`, `meridian-geox-analysis`, and
+        `meridian-geox-mmm-calibration`. Covers installation via
+        `npx skills add google/meridian-geox` or manual copy, requirements
+        (`meridian-geox` 1.0.x with Python 3.10+, or `google-meridian` 2.0.0+
+        with Python 3.11 or 3.12 for calibration), the `geox_project/` handoff
+        structure (`prepared_data.csv`, `locked_design.json`,
+        `analysis_plan.json`, `analysis_result.json`), library-computed
+        statistics, and mandatory user checkpoints including design lock,
+        multi-cell campaign mapping, and change control.)
     *   `https://developers.google.com/meridian/geox/intro-to-design`
         (Introduces the GeoX design phase, where a design is a blueprint
         assigning geos to treatment and control groups while projecting the
