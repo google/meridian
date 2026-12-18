@@ -48,7 +48,8 @@ experiments usually span both sections.
     *   `https://developers.google.com/meridian/docs/faqs` (Answers common
         questions. Key points: Data privacy (Google only sees data requested
         from its platform), GeoX integration, LightweightMMM migration data
-        needs, GQV scope (indexed only), time-varying effects via data
+        needs, GQV scope (indexed only), time-varying media effects via
+        changepoints (warns against too many intervals) or separate-channel data
         partitioning (warns against over-partitioning), lack of synergy support,
         ROI over time options, and strong recommendation against non-geo
         hierarchies. Emphasizes that Meridian is for causal inference, not
@@ -377,6 +378,52 @@ experiments usually span both sections.
         `restrict_to_right_of_required_knots` for model refresh. Covers
         alternatives like binary indicators and periodic functions as controls,
         and disabling geo variation via the `xi_c` prior.)
+    *   `https://developers.google.com/meridian/docs/advanced-modeling/time-varying-media-effects`
+        (Introduces piecewise-constant time-varying media effects via
+        user-specified `changepoints` on paid media and RF channels (organic and
+        non-media stay static). Explains time-varying media coefficients under
+        `'log_normal'` (default) or `'normal'` `changepoint_media_effects_dist`,
+        with partial pooling (`zeta_m`, `zeta_rf`), a common shift across geos,
+        discrete step changes, shared Hill and Adstock parameters, and one
+        overall channel prior. Covers when to use changepoints and best
+        practices (major creative, targeting, bidding, or platform shifts on
+        high-spend channels) and when not to (recurring seasonal peaks, routine
+        optimizations, spend changes, or launching a new channel).)
+    *   `https://developers.google.com/meridian/docs/advanced-modeling/time-varying-configure`
+        (Explains how to configure `changepoints` (default `None`) and priors in
+        `ModelSpec` and `PriorDistribution` for paid media and RF channels using
+        dates matching `input_data.time`. Covers setting
+        `changepoint_media_prior_type` and `changepoint_rf_prior_type` (default
+        `'roi'` over the full modeling window; not inherited from static channel
+        settings), choosing `changepoint_media_effects_dist` (`'log_normal'`
+        default or `'normal'`), and tuning `zeta_m` and `zeta_rf` priors
+        (default `HalfNormal(0.5)`). Also covers calibrating with
+        `CalibrationBuilder` and notes that `roi_calibration` and
+        `rf_roi_calibration` aren't supported for channels with changepoints.)
+    *   `https://developers.google.com/meridian/docs/advanced-modeling/time-varying-recommendations`
+        (Provides recommendations and troubleshooting for changepoint models,
+        especially overlapping baseline knots (`mu_t`) and changepoints or
+        shared changepoint dates across channels, which hurt identifiability and
+        MCMC convergence. National models warn with >1 knot and error at
+        `sample_posterior()` on overlaps or shared dates, whereas geo models
+        only warn and don't block posterior sampling. For geo models, use
+        `enable_aks=True`, `excluded_knots`, or control variables, and avoid >2
+        channels sharing a date. Also covers convergence troubleshooting,
+        comparing changepoints versus separate-channel partitioning, and
+        unsupported features: `WeeklyOptimizationGrid`, Scenario Planner
+        optimization, `BudgetOptimizationProcessor`,
+        `ReachFrequencyOptimizationProcessor`, and Full-Funnel MMM.)
+    *   `https://developers.google.com/meridian/docs/advanced-modeling/time-varying-math-and-parameters`
+        (Specifies the mathematical details, indicator-matrix formulation,
+        fitted parameters, and prior parameterizations for time-varying media
+        effects. Defines `beta_m`, `beta_gm`, `zeta_m`, `varphi_m` (and RF
+        equivalents `beta_rf`, `beta_grf`, `zeta_rf`, `varphi_rf`) across
+        `changepoint_media_channel`, `changepoint_rf_channel`, and shared
+        `changepoint_interval` coordinates in `mmm.inference_data`, noting
+        unused trailing `varphi` entries are padded with standard normal prior
+        draws (not `NaN`). Derives closed-form ROI, mROI, and contribution
+        equations for `beta_m`, and explains lagged media carryover across
+        changepoint boundaries for up to `max_lag` periods.)
     *   `https://developers.google.com/meridian/docs/advanced-modeling/control-variables`
         (Explains control variables as confounders or predictors, and why
         mediators must be excluded. Advises selecting controls based on what
@@ -565,6 +612,17 @@ experiments usually span both sections.
         Modeling new data disjointly is not recommended because it ignores
         lagged effects (include `max_lag` periods of prior media data) and
         independent parametric priors cannot capture the joint posterior.)
+    *   `https://developers.google.com/meridian/docs/advanced-modeling/time-varying-results-and-optimization`
+        (Explains analyzing interval-level results and optimizing budgets for
+        models with changepoints. Covers the HTML report ROI time series chart,
+        `MediaSummary.plot_roi_over_time()`, passing interval dates to
+        `selected_times` in `Analyzer.roi()`, checking coefficient shifts via
+        `zeta_m` and `varphi_m` (credible intervals relative to 1 for
+        `'log_normal'` or 0 for `'normal'`), configuring `changepoint_effect`
+        (`Latest()` default, `History()`, `Interval(date=...)`, or per-channel
+        dict from `changepoint_effects`) in `BudgetOptimizer.optimize()`, and
+        `new_data` future-date rules (`Latest()` and `Interval()` allow future
+        dates; `History()` and `Analyzer` require historical dates).)
 
 *   **Budget Optimization:**
 
