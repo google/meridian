@@ -140,7 +140,9 @@ def _patch_granularity_specs_if_missing() -> (
   return mock.patch.object(
       geox_adapter,
       "geox_api",
-      types.SimpleNamespace(GRANULARITY_SPECS=_DUMMY_GRANULARITY_SPECS),
+      types.SimpleNamespace(
+          GRANULARITY_SPECS=_DUMMY_GRANULARITY_SPECS,
+      ),
   )
 
 
