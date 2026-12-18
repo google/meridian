@@ -154,7 +154,7 @@ def _coerce_required_floats(values: _Floats) -> Sequence[float]:
 
 
 def _coerce_optional_floats(
-    values: _OptionalFloats,
+    values: float | Sequence[float | None] | None,
 ) -> Sequence[float | None]:
   """Coerces values to a read-only sequence of float or None values.
 
@@ -418,6 +418,77 @@ class _CalibrationBuilderBase:
     self._total_spend_by_channel[channel_name] = total_channel_spend
     return total_channel_spend
 
+  def _validate_channel_name(self, channel_name: str) -> None:
+    """Verifies that `channel_name` is valid for this builder."""
+    raise NotImplementedError
+
+  def _normalize_geox_inputs(
+      self,
+      channel_name: str,
+      geox_results: _GeoXResults,
+      experiment_kpi_types: _KpiTypes,
+      *,
+      point_estimate_adjustments: _OptionalFloats,
+      standard_error_adjustments: _OptionalFloats,
+      alternative_method: str,
+  ) -> tuple[
+      list[geox_api.AnalysisResult],
+      Sequence[str],
+      list[float | None],
+      list[float | None],
+      dict[str, int],
+  ]:
+    """Checks GeoX availability and normalizes shared GeoX arguments."""
+    if not geox_adapter.HAS_GEOX:
+      raise ImportError(
+          "GeoX calibration is not available because the 'meridian_geox'"
+          " library is not installed. Install it via pip: `pip install"
+          " google-meridian[geox]`. You can use"
+          f" `{alternative_method}()` alternatively."
+      )
+    self._validate_channel_name(channel_name)
+
+    if isinstance(geox_results, geox_adapter.geox_api.AnalysisResult):
+      results_seq = [geox_results]
+    elif isinstance(geox_results, (str, bytes)) or not isinstance(
+        geox_results, Iterable
+    ):
+      raise ValueError(
+          "`geox_results` must be a single `AnalysisResult` or sequence."
+          f" Got type: {type(geox_results)}"
+      )
+    else:
+      results_seq = list(geox_results)
+
+    kpi_types_seq = _coerce_kpi_types(experiment_kpi_types)
+    num_experiments = len(results_seq)
+    lengths: dict[str, int] = {
+        calibration_constants.GEOX_RESULTS: num_experiments,
+        calibration_constants.EXPERIMENT_KPI_TYPES: len(kpi_types_seq),
+    }
+
+    def optional(name: str, values: _OptionalFloats) -> list[float | None]:
+      if values is None:
+        return [None] * num_experiments
+      seq = list(_coerce_optional_floats(values))
+      lengths[name] = len(seq)
+      return seq
+
+    gamma_adjs = optional(
+        calibration_constants.POINT_ESTIMATE_ADJUSTMENTS,
+        point_estimate_adjustments,
+    )
+    tau_adjs = optional(
+        calibration_constants.STANDARD_ERROR_ADJUSTMENTS,
+        standard_error_adjustments,
+    )
+
+    _validate_sequence_lengths(lengths)
+    for kpi_type in kpi_types_seq:
+      self._validate_kpi_compatibility(channel_name, kpi_type)
+
+    return results_seq, kpi_types_seq, gamma_adjs, tau_adjs, lengths
+
 
 class CalibrationBuilder(_CalibrationBuilderBase):
   """Builder for collecting incrementality experiment results and building ROI prior distributions.
@@ -605,63 +676,22 @@ class CalibrationBuilder(_CalibrationBuilderBase):
       InvalidGeoXResultError: If any of the GeoX results are invalid or
         incompatible with calibration.
     """
-    if not geox_adapter.HAS_GEOX:
-      raise ImportError(
-          "GeoX calibration is not available because the 'meridian_geox'"
-          " library is not installed. Install it via pip: `pip install"
-          " google-meridian[geox]`. You can use"
-          " `with_incrementality_experiment_result()` alternatively."
-      )
-
-    self._validate_channel_name(channel_name)
-
-    results_seq: Sequence[geox_api.AnalysisResult]
-    if isinstance(geox_results, geox_adapter.geox_api.AnalysisResult):
-      results_seq = [geox_results]
-    elif isinstance(geox_results, Iterable):
-      results_seq = list(geox_results)
-    else:
-      raise ValueError(
-          "`geox_results` must be a single `AnalysisResult` or sequence."
-          f" Got type: {type(geox_results)}"
-      )
-
-    kpi_types_seq = _coerce_kpi_types(experiment_kpi_types)
-
-    lengths = {
-        calibration_constants.GEOX_RESULTS: len(results_seq),
-        calibration_constants.EXPERIMENT_KPI_TYPES: len(kpi_types_seq),
-    }
-
-    point_estimate_adjustments_seq = _coerce_optional_floats(
-        point_estimate_adjustments
+    (
+        results_seq,
+        kpi_types_seq,
+        point_estimate_adjustments_sequence,
+        standard_error_adjustments_sequence,
+        _,
+    ) = self._normalize_geox_inputs(
+        channel_name,
+        geox_results,
+        experiment_kpi_types,
+        point_estimate_adjustments=point_estimate_adjustments,
+        standard_error_adjustments=standard_error_adjustments,
+        alternative_method="with_incrementality_experiment_result",
     )
-    if point_estimate_adjustments is not None:
-      lengths[calibration_constants.POINT_ESTIMATE_ADJUSTMENTS] = len(
-          point_estimate_adjustments_seq
-      )
-
-    standard_error_adjustments_seq = _coerce_optional_floats(
-        standard_error_adjustments
-    )
-    if standard_error_adjustments is not None:
-      lengths[calibration_constants.STANDARD_ERROR_ADJUSTMENTS] = len(
-          standard_error_adjustments_seq
-      )
-
-    _validate_sequence_lengths(lengths)
-
-    for kpi_type in kpi_types_seq:
-      self._validate_kpi_compatibility(channel_name, kpi_type)
 
     container = self._get_or_create_channel_container(channel_name)
-    num_experiments = len(results_seq)
-    point_estimate_adjustments_sequence = (
-        point_estimate_adjustments_seq or [None] * num_experiments
-    )
-    standard_error_adjustments_sequence = (
-        standard_error_adjustments_seq or [None] * num_experiments
-    )
 
     for (
         result,
