@@ -154,7 +154,7 @@ def _coerce_required_floats(values: _Floats) -> Sequence[float]:
 
 
 def _coerce_optional_floats(
-    values: _OptionalFloats,
+    values: float | Sequence[float | None] | None,
 ) -> Sequence[float | None]:
   """Coerces values to a read-only sequence of float or None values.
 
