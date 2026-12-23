@@ -1489,6 +1489,21 @@ class CalibrationBuilderTest(parameterized.TestCase):
           experiment_end_dates="2026-01-10",
       )
 
+  def test_kpi_compatibility_revenue_per_kpi_of_ones_raises_error(self) -> None:
+    # `InputData` sets `revenue_per_kpi` to ones when `kpi_type` is revenue.
+    self.mock_input_data.revenue_per_kpi.mean.return_value = 1.0
+    builder = prior_builder.CalibrationBuilder(self.mock_input_data)
+    with self.assertRaisesRegex(ValueError, "`InputData` ignores"):
+      builder.with_incrementality_experiment_result(
+          channel_name="Search",
+          point_estimates=0.02,
+          standard_errors=0.004,
+          experiment_kpi_types=constants.NON_REVENUE,
+          experiment_total_spends=100.0,
+          experiment_start_dates="2026-01-01",
+          experiment_end_dates="2026-01-10",
+      )
+
   # ============================================================================
   # SECTION 6: Coercion Helpers Block (_coerce_*)
   # ============================================================================

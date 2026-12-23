@@ -368,6 +368,21 @@ class _CalibrationBuilderBase:
           " `meridian.data.input_data.InputData`."
       )
 
+    # `InputData` replaces `revenue_per_kpi` with ones when the model KPI is
+    # revenue. Converting with it would treat each KPI unit as one unit of
+    # revenue.
+    if (
+        model_kpi_type == constants.REVENUE
+        and experiment_kpi_type == constants.NON_REVENUE
+        and self._revenue_per_kpi == 1.0
+    ):
+      raise ValueError(
+          f"Channel '{channel_name}': `InputData` ignores `revenue_per_kpi`"
+          " when the model KPI is revenue, so a non-revenue experiment can't"
+          " be converted. Convert its point estimate and standard error to"
+          f" revenue and set `experiment_kpi_types` to '{constants.REVENUE}'."
+      )
+
   def _get_channel_total_spend(self, channel_name: str) -> float:
     """Returns the total channel spend, cached for efficiency.
 
