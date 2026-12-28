@@ -29,6 +29,7 @@ from meridian.data import time_coordinates as tc
 from meridian.model.calibration import base
 from meridian.model.calibration import constants as calibration_constants
 from meridian.model.calibration import experiments
+
 from meridian.model.calibration.adapters import experiment as experiment_adapter
 from meridian.model.calibration.adapters import meridian_geox as geox_adapter
 import numpy as np
@@ -135,7 +136,9 @@ def _coerce_required_floats(values: _Floats) -> Sequence[float]:
   if isinstance(values, (float, int)) and not isinstance(values, bool):
     return [float(values)]
 
-  if isinstance(values, (str, bool)) or not isinstance(values, Iterable):
+  if isinstance(values, (str, bytes, bytearray, bool)) or not isinstance(
+      values, Iterable
+  ):
     raise TypeError(
         "Expected float, int, or sequence thereof, but got type:"
         f" {type(values)}"
@@ -154,7 +157,7 @@ def _coerce_required_floats(values: _Floats) -> Sequence[float]:
 
 
 def _coerce_optional_floats(
-    values: _OptionalFloats,
+    values: float | Sequence[float | None] | None,
 ) -> Sequence[float | None]:
   """Coerces values to a read-only sequence of float or None values.
 
@@ -173,7 +176,9 @@ def _coerce_optional_floats(
   if isinstance(values, (float, int)) and not isinstance(values, bool):
     return [float(values)]
 
-  if isinstance(values, (str, bool)) or not isinstance(values, Iterable):
+  if isinstance(values, (str, bytes, bytearray, bool)) or not isinstance(
+      values, Iterable
+  ):
     raise TypeError(
         "Expected float, int, None, or sequence thereof, but got type:"
         f" {type(values)}"
@@ -483,11 +488,7 @@ class CalibrationBuilder(_CalibrationBuilderBase):
     _validate_adstock_decay_spec(adstock_decay_spec, self._adstock_channels)
     _validate_alpha(alpha, self._valid_channels)
 
-    if (
-        not isinstance(max_lag, int)
-        or isinstance(max_lag, bool)
-        or max_lag < 0
-    ):
+    if not isinstance(max_lag, int) or isinstance(max_lag, bool) or max_lag < 0:
       raise ValueError(
           f"'max_lag' must be a non-negative integer. Got: {max_lag}"
       )

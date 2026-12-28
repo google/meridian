@@ -214,6 +214,10 @@ def _create_mock_input_data() -> mock.Mock:
   type(mock_input_data).media_spend = mock.PropertyMock(
       return_value=mock_media_spend
   )
+
+  mock_geo = mock.create_autospec(xr.DataArray, instance=True, spec_set=True)
+  mock_geo.values = np.array(["geo_0", "geo_1"])
+  type(mock_input_data).geo = mock.PropertyMock(return_value=mock_geo)
   return mock_input_data
 
 
@@ -1527,6 +1531,16 @@ class CalibrationBuilderTest(parameterized.TestCase):
           value="abc",
           expected_regex="Expected float, int, None, or sequence",
       ),
+      dict(
+          testcase_name="bytes_direct",
+          value=b"10",
+          expected_regex="Expected float, int, None, or sequence",
+      ),
+      dict(
+          testcase_name="bytearray_direct",
+          value=bytearray(b"10"),
+          expected_regex="Expected float, int, None, or sequence",
+      ),
   )
   def test_coerce_optional_floats_raises_type_error(
       self, value, expected_regex
@@ -1554,6 +1568,16 @@ class CalibrationBuilderTest(parameterized.TestCase):
   def test_coerce_required_floats_raises_on_invalid_element(self):
     with self.assertRaisesRegex(TypeError, "Expected float or int"):
       prior_builder._coerce_required_floats(["invalid"])  # type: ignore
+
+  @parameterized.named_parameters(
+      dict(testcase_name="bytes", value=b"10"),
+      dict(testcase_name="bytearray", value=bytearray(b"10")),
+  )
+  def test_coerce_required_floats_raises_on_bytes(
+      self, value: bytes | bytearray
+  ):
+    with self.assertRaisesRegex(TypeError, "Expected float, int, or sequence"):
+      prior_builder._coerce_required_floats(value)  # pyrefly: ignore[bad-argument-type]
 
   def test_incrementality_required_floats_distinction(
       self,
