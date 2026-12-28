@@ -28,6 +28,12 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
     `max_iterations`, instead of failing later with an opaque NumPy shape or
     type error. The error message advises disabling AKS (`enable_aks=False`)
     and specifying `knots` manually. Converging models are unaffected.
+*   Fix `TimeCoordinates.get_period_bounds()` shortening the last selected
+    period when a `selected_interval` ends before the last time coordinate.
+    The period now ends at the next time coordinate, matching
+    `TimeCoordinates.period_end()`, instead of stepping one calendar period,
+    which lost the anchor day (for example, after 2024-02-29 in data anchored
+    on the 30th).
 
 ## [2.3.0] - 2026-12-15
 

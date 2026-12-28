@@ -539,12 +539,10 @@ class TimeCoordinates:
     given time coordinate up to the start of the next contiguous time
     coordinate.
 
-    For the final time coordinate in the sequence, where no subsequent point
-    exists, this method uses the dataset's identified temporal cadence (e.g.,
-    monthly, quarterly, yearly, or fixed daily/weekly intervals) to step forward
-    by exactly one calendar period. This prevents date-truncation bugs that
-    arise when extrapolating calendar months or quarters using fixed timedelta
-    day additions.
+    The bounds are looked up in `period_ends`, which is computed over the whole
+    dataset, so a period has the same bounds whatever `selected_interval` is.
+    In particular, the last selected period ends at the next time coordinate of
+    the dataset, even if that coordinate falls outside `selected_interval`.
 
     Args:
       selected_interval: Start and end dates of the interval to select. If
@@ -557,39 +555,30 @@ class TimeCoordinates:
       ValueError: If the time coordinates are not regularly spaced, or if fewer
         than 2 time coordinates are selected.
     """
-    if not self._is_regular_time_index():
-      raise ValueError("Time coordinates are not regularly spaced!")
-
+    period_ends = self.period_ends
     selected_dates = self.get_selected_dates(selected_interval)
     if len(selected_dates) < 2:
       raise ValueError("There must be at least 2 time points.")
-
-    bounds: list[tuple[datetime.date, datetime.date]] = []
-    for i, start_date in enumerate(selected_dates):
-      if i < len(selected_dates) - 1:
-        # Contiguous boundary: period ends exactly when the next period begins.
-        end_date = selected_dates[i + 1]
-      else:
-        # Final period boundary: step forward by exactly one period according
-        # to the identified temporal cadence of the dataset.
-        end_date = (pd.Timestamp(start_date) + self._period_offset).date()
-
-      bounds.append((start_date, end_date))
-
-    return bounds
+    return [(date, period_ends[date]) for date in selected_dates]
 
   @functools.cached_property
   def period_ends(self) -> Mapping[datetime.date, datetime.date]:
     """Maps each time coordinate to the exclusive end of the period it starts.
 
-    This is `get_period_bounds()` over the whole range, keyed by start date, for
-    callers that need to look a single coordinate's period end up rather than
-    iterate the sequence.
+    Each period ends exactly when the next time coordinate begins. For the
+    final time coordinate, where no subsequent point exists, the period ends
+    one calendar period later, according to the dataset's identified temporal
+    cadence (e.g., monthly, quarterly, yearly, or fixed daily/weekly
+    intervals).
 
     Raises:
       ValueError: If the time coordinates are not regularly spaced.
     """
-    return dict(self.get_period_bounds())
+    if not self._is_regular_time_index():
+      raise ValueError("Time coordinates are not regularly spaced!")
+    dates = self.all_dates
+    last_end = (pd.Timestamp(dates[-1]) + self._period_offset).date()
+    return dict(zip(dates, dates[1:] + [last_end]))
 
   def period_end(self, start_date: Date) -> datetime.date:
     """Returns the exclusive end date for a period starting on `start_date`."""

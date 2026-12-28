@@ -671,6 +671,75 @@ class TimeCoordinatesTest(parameterized.TestCase):
     ):
       coords.get_period_bounds()
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="leap_february_anchored_on_thirtieth",
+          dates=[
+              dt.date(2024, 1, 30),
+              dt.date(2024, 2, 29),
+              dt.date(2024, 3, 30),
+              dt.date(2024, 4, 30),
+          ],
+          selected_interval=("2024-01-30", "2024-02-29"),
+          expected_bounds=[
+              (dt.date(2024, 1, 30), dt.date(2024, 2, 29)),
+              (dt.date(2024, 2, 29), dt.date(2024, 3, 30)),
+          ],
+      ),
+      dict(
+          testcase_name="february_anchored_on_thirtieth",
+          dates=[
+              dt.date(2023, 1, 30),
+              dt.date(2023, 2, 28),
+              dt.date(2023, 3, 30),
+              dt.date(2023, 4, 30),
+          ],
+          selected_interval=("2023-01-30", "2023-02-28"),
+          expected_bounds=[
+              (dt.date(2023, 1, 30), dt.date(2023, 2, 28)),
+              (dt.date(2023, 2, 28), dt.date(2023, 3, 30)),
+          ],
+      ),
+      dict(
+          testcase_name="weekly",
+          dates=[
+              dt.date(2024, 1, 1),
+              dt.date(2024, 1, 8),
+              dt.date(2024, 1, 15),
+              dt.date(2024, 1, 22),
+          ],
+          selected_interval=("2024-01-08", "2024-01-15"),
+          expected_bounds=[
+              (dt.date(2024, 1, 8), dt.date(2024, 1, 15)),
+              (dt.date(2024, 1, 15), dt.date(2024, 1, 22)),
+          ],
+      ),
+      dict(
+          testcase_name="selection_ends_on_last_coordinate",
+          dates=[
+              dt.date(2024, 1, 30),
+              dt.date(2024, 2, 29),
+              dt.date(2024, 3, 30),
+          ],
+          selected_interval=("2024-02-29", "2024-03-30"),
+          expected_bounds=[
+              (dt.date(2024, 2, 29), dt.date(2024, 3, 30)),
+              (dt.date(2024, 3, 30), dt.date(2024, 4, 30)),
+          ],
+      ),
+  )
+  def test_get_period_bounds_selection_ends_on_next_known_coordinate(
+      self, dates, selected_interval, expected_bounds
+  ):
+    coords = time_coordinates.TimeCoordinates.from_dates(
+        pd.DatetimeIndex(dates)
+    )
+
+    bounds = coords.get_period_bounds(selected_interval)
+
+    self.assertEqual(bounds, expected_bounds)
+    self.assertEqual(bounds[-1][1], coords.period_end(bounds[-1][0]))
+
   def test_period_ends_keys_the_bounds_by_start_date(self):
     coords = time_coordinates.TimeCoordinates.from_dates(
         pd.DatetimeIndex([
