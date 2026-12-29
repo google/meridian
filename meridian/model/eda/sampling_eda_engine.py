@@ -19,7 +19,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 import dataclasses
 import functools
-import math
 from typing import TYPE_CHECKING
 
 import arviz as az
@@ -28,6 +27,7 @@ from meridian import constants
 from meridian.model import prior_distribution
 from meridian.model.calibration import base as calibration_base
 from meridian.model.calibration import experiments as calibration_experiments
+from meridian.model.eda import calibration_plots
 from meridian.model.eda import constants as eda_constants
 from meridian.model.eda import eda_engine
 from meridian.model.eda import eda_outcome
@@ -37,193 +37,15 @@ import xarray as xr
 
 __all__ = [
     "SamplingEDAEngine",
+    "build_experiment_adjustment_data",
 ]
 
 if TYPE_CHECKING:
   from meridian.analysis import analyzer as analyzer_module  # pylint: disable=g-bad-import-order,g-import-not-at-top
 
-
-def _calculate_unadjusted_raw(
-    experiment: calibration_base.CalibratedExperiment,
-) -> eda_outcome.ExperimentAdjustmentStageData:
-  """Calculates Unadjusted (Raw) [Mean, SE] for an experiment.
-
-  Args:
-    experiment: CalibratedExperiment instance.
-
-  Returns:
-    ExperimentAdjustmentStageData for Unadjusted (Raw) stage.
-  """
-  return eda_outcome.ExperimentAdjustmentStageData(
-      stage=eda_outcome.CalibrationExperimentAdjustmentStage.UNADJUSTED_RAW,
-      point_estimate=experiment.raw_experiment_result.point_estimate,
-      standard_error=experiment.raw_experiment_result.standard_error,
-  )
-
-
-def _calculate_spend_adjusted(
-    experiment: calibration_base.CalibratedExperiment,
-) -> eda_outcome.ExperimentAdjustmentStageData:
-  """Calculates Spend Adjusted [Mean, SE] for an experiment.
-
-  Args:
-    experiment: CalibratedExperiment instance.
-
-  Returns:
-    ExperimentAdjustmentStageData for Spend Adjusted stage.
-
-  Raises:
-    ValueError: If `1.0 + tau_spend` is negative.
-  """
-  sigma_raw = experiment.raw_experiment_result.standard_error
-  tau_s = experiment.tau_spend
-  if tau_s < -1.0:
-    raise ValueError(f"`tau_spend` must be >= -1.0, got {tau_s}.")
-
-  se2 = sigma_raw * math.sqrt(1.0 + tau_s)
-  return eda_outcome.ExperimentAdjustmentStageData(
-      stage=eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_ADJUSTED,
-      point_estimate=experiment.raw_experiment_result.point_estimate,
-      standard_error=se2,
-  )
-
-
-def _calculate_spend_duration_adjusted(
-    experiment: calibration_base.CalibratedExperiment,
-) -> eda_outcome.ExperimentAdjustmentStageData:
-  """Calculates Spend + Duration Adjusted [Mean, SE] for an experiment.
-
-  Args:
-    experiment: CalibratedExperiment instance.
-
-  Returns:
-    ExperimentAdjustmentStageData for Spend + Duration Adjusted stage.
-
-  Raises:
-    ValueError: If `1.0 + tau_spend + tau_duration` is negative.
-  """
-  mu_raw = experiment.raw_experiment_result.point_estimate
-  sigma_raw = experiment.raw_experiment_result.standard_error
-  gamma_d = experiment.gamma_duration
-  tau_s = experiment.tau_spend
-  tau_d = experiment.tau_duration
-
-  if 1.0 + tau_s + tau_d < 0.0:
-    raise ValueError(
-        "`1.0 + tau_spend + tau_duration` must be >= 0, got"
-        f" {1.0 + tau_s + tau_d}."
-    )
-
-  mean3 = gamma_d * mu_raw
-  se3 = sigma_raw * math.sqrt(1.0 + tau_s + tau_d)
-  return eda_outcome.ExperimentAdjustmentStageData(
-      stage=eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_DURATION_ADJUSTED,
-      point_estimate=mean3,
-      standard_error=se3,
-  )
-
-
-def _calculate_spend_duration_recency_adjusted(
-    experiment: calibration_base.CalibratedExperiment,
-) -> eda_outcome.ExperimentAdjustmentStageData:
-  """Calculates Spend + Duration + Recency Adjusted [Mean, SE] for an experiment.
-
-  Args:
-    experiment: CalibratedExperiment instance.
-
-  Returns:
-    ExperimentAdjustmentStageData for Spend + Duration + Recency Adjusted stage.
-
-  Raises:
-    ValueError: If `1.0 + tau_spend + tau_duration + tau_recency` is negative.
-  """
-  mu_raw = experiment.raw_experiment_result.point_estimate
-  sigma_raw = experiment.raw_experiment_result.standard_error
-  gamma_d = experiment.gamma_duration
-  tau_s = experiment.tau_spend
-  tau_d = experiment.tau_duration
-  tau_r = experiment.tau_recency
-
-  if 1.0 + tau_s + tau_d + tau_r < 0.0:
-    raise ValueError(
-        "`1.0 + tau_spend + tau_duration + tau_recency` must be >= 0, got"
-        f" {1.0 + tau_s + tau_d + tau_r}."
-    )
-
-  mean4 = gamma_d * mu_raw
-  se4 = sigma_raw * math.sqrt(1.0 + tau_s + tau_d + tau_r)
-  return eda_outcome.ExperimentAdjustmentStageData(
-      stage=eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_DURATION_RECENCY_ADJUSTED,
-      point_estimate=mean4,
-      standard_error=se4,
-  )
-
-
-def _calculate_spend_duration_recency_user_adjusted(
-    experiment: calibration_base.CalibratedExperiment,
-) -> eda_outcome.ExperimentAdjustmentStageData:
-  """Calculates Stage 5 (Optional User): Spend + Duration + Recency + User Adjusted [Mean, SE].
-
-  Args:
-    experiment: CalibratedExperiment instance.
-
-  Returns:
-    ExperimentAdjustmentStageData for Spend + Duration + Recency + User Adjusted
-    stage.
-
-  Raises:
-    ValueError: If `1.0 + tau_spend + tau_duration + tau_recency +
-    user_standard_error_adjustment` is negative.
-  """
-  mu_raw = experiment.raw_experiment_result.point_estimate
-  sigma_raw = experiment.raw_experiment_result.standard_error
-  gamma_d = experiment.gamma_duration
-  tau_s = experiment.tau_spend
-  tau_d = experiment.tau_duration
-  tau_r = experiment.tau_recency
-  gamma_user = (
-      experiment.user_point_estimate_adjustment
-      if experiment.user_point_estimate_adjustment is not None
-      else 0.0
-  )
-  tau_user = (
-      experiment.user_standard_error_adjustment
-      if experiment.user_standard_error_adjustment is not None
-      else 0.0
-  )
-
-  sum_tau = 1.0 + tau_s + tau_d + tau_r + tau_user
-  if sum_tau < 0.0:
-    raise ValueError(
-        "`1.0 + tau_spend + tau_duration + tau_recency +"
-        f" user_standard_error_adjustment` must be >= 0, got {sum_tau}."
-    )
-
-  mean5 = (gamma_d + gamma_user) * mu_raw
-  se5 = sigma_raw * math.sqrt(sum_tau)
-  return eda_outcome.ExperimentAdjustmentStageData(
-      stage=eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_DURATION_RECENCY_USER_ADJUSTED,
-      point_estimate=mean5,
-      standard_error=se5,
-  )
-
-
-def _calculate_final_adjusted(
-    experiment: calibration_base.CalibratedExperiment,
-) -> eda_outcome.ExperimentAdjustmentStageData:
-  """Calculates Adjusted (Final) [Mean, SE] for an experiment.
-
-  Args:
-    experiment: CalibratedExperiment instance.
-
-  Returns:
-    ExperimentAdjustmentStageData for Final Adjusted stage.
-  """
-  return eda_outcome.ExperimentAdjustmentStageData(
-      stage=eda_outcome.CalibrationExperimentAdjustmentStage.FINAL_ADJUSTED,
-      point_estimate=experiment.adjusted_experiment_result.point_estimate,
-      standard_error=experiment.adjusted_experiment_result.standard_error,
-  )
+build_experiment_adjustment_data = (
+    calibration_plots.build_experiment_adjustment_data
+)
 
 
 def _calculate_median_scaled_hdi_width(
@@ -666,27 +488,9 @@ class SamplingEDAEngine(eda_engine.EDAEngine):
     """
     adjustment_data = {}
     for output in self.get_calibration_outputs():
-      exp_list = []
-      for exp in output.experiments:
-        stages = [
-            _calculate_unadjusted_raw(exp),
-            _calculate_spend_adjusted(exp),
-            _calculate_spend_duration_adjusted(exp),
-            _calculate_spend_duration_recency_adjusted(exp),
-        ]
-        if (
-            exp.user_point_estimate_adjustment is not None
-            or exp.user_standard_error_adjustment is not None
-        ):
-          stages.append(_calculate_spend_duration_recency_user_adjusted(exp))
-        stages.append(_calculate_final_adjusted(exp))
-        exp_list.append(
-            eda_outcome.ExperimentAdjustmentData(
-                source_type=str(exp.source_type),
-                stages=stages,
-            )
-        )
-      adjustment_data[output.channel_name] = exp_list
+      adjustment_data[output.channel_name] = [
+          build_experiment_adjustment_data(exp) for exp in output.experiments
+      ]
 
     artifact = eda_outcome.ExperimentAdjustmentArtifact(
         level=eda_outcome.AnalysisLevel.OVERALL,

@@ -1254,6 +1254,51 @@ class SamplingEdaEngineTest(
     self.assertLessEqual(overlap, expected_overlap_max)
     self.assertEqual(outcome.findings[0].severity, expected_severity)
 
+  def test_build_experiment_adjustment_data_without_user_adjustments(self):
+    exp = self._create_mock_experiment(point_estimate=1.5, standard_error=0.2)
+
+    result = sampling_eda_engine.build_experiment_adjustment_data(exp)
+
+    self.assertEqual(result.source_type, str(exp.source_type))
+    self.assertEqual(
+        [s.stage for s in result.stages],
+        [
+            eda_outcome.CalibrationExperimentAdjustmentStage.UNADJUSTED_RAW,
+            eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_ADJUSTED,
+            eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_DURATION_ADJUSTED,
+            eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_DURATION_RECENCY_ADJUSTED,
+            eda_outcome.CalibrationExperimentAdjustmentStage.FINAL_ADJUSTED,
+        ],
+    )
+
+  def test_build_experiment_adjustment_data_with_user_adjustments(self):
+    adj_result = _create_experiment_result(1.5, 0.2)
+    exp = calibration_base.CalibratedExperiment(
+        source_type=calibration_base.SourceType.MERIDIAN_GEOX,
+        raw_experiment_result=adj_result,
+        adjusted_experiment_result=adj_result,
+        tau_spend=0.0,
+        tau_duration=0.0,
+        tau_recency=0.0,
+        gamma_duration=1.0,
+        user_point_estimate_adjustment=0.25,
+        user_standard_error_adjustment=0.1,
+    )
+
+    result = sampling_eda_engine.build_experiment_adjustment_data(exp)
+
+    self.assertEqual(
+        [s.stage for s in result.stages],
+        [
+            eda_outcome.CalibrationExperimentAdjustmentStage.UNADJUSTED_RAW,
+            eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_ADJUSTED,
+            eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_DURATION_ADJUSTED,
+            eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_DURATION_RECENCY_ADJUSTED,
+            eda_outcome.CalibrationExperimentAdjustmentStage.SPEND_DURATION_RECENCY_USER_ADJUSTED,
+            eda_outcome.CalibrationExperimentAdjustmentStage.FINAL_ADJUSTED,
+        ],
+    )
+
 
 if __name__ == '__main__':
   absltest.main()

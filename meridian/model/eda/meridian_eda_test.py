@@ -31,6 +31,7 @@ from meridian.model import context
 from meridian.model import model
 from meridian.model.calibration import base as calibration_base
 from meridian.model.calibration import experiments as calibration_experiments
+from meridian.model.eda import calibration_plots
 from meridian.model.eda import constants as eda_constants
 from meridian.model.eda import eda_engine
 from meridian.model.eda import eda_outcome
@@ -3381,6 +3382,32 @@ class MeridianEdaTestWithMockEngine(backend_test_utils.MeridianTestCase):
         adjustment_data={'facebook_spend': []}
     )
     self.assertIsNone(self._eda.plot_experiment_adjustments())
+
+  def test_build_experiment_adjustment_grid_empty_returns_none(self):
+    self.assertIsNone(
+        calibration_plots.build_experiment_adjustment_grid(
+            ch_name='facebook_spend',
+            indexed_exp_data_list=[],
+        )
+    )
+
+  def test_build_experiment_adjustment_grid_single_and_multi_experiment(self):
+    exp1 = self._create_mock_experiment_adjustment_data(0.5, 0.1)
+    exp2 = self._create_mock_experiment_adjustment_data(0.8, 0.15)
+    single_chart = calibration_plots.build_experiment_adjustment_grid(
+        ch_name='facebook_spend',
+        indexed_exp_data_list=[(1, exp1)],
+        show_spend_in_title=False,
+    )
+    self.assertIsInstance(single_chart, alt.LayerChart)
+
+    multi_chart = calibration_plots.build_experiment_adjustment_grid(
+        ch_name='facebook_spend',
+        indexed_exp_data_list=[(1, exp1), (2, exp2)],
+        show_spend_in_title=False,
+    )
+    self.assertIsInstance(multi_chart, alt.HConcatChart)
+    self.assertLen(multi_chart.hconcat, 2)
 
   def test_plot_prior_mean_national_success(self):
     self._meridian.is_national = True
