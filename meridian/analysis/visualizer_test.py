@@ -123,8 +123,10 @@ class ModelDiagnosticsTest(parameterized.TestCase):
     cls.model_diagnostics = visualizer.ModelDiagnostics(meridian=cls.meridian)
 
   def test_predictive_accuracy_called_correctly(self):
+    # Uses a fresh instance so that no cached results are reused.
+    model_diagnostics = visualizer.ModelDiagnostics(meridian=self.meridian)
     self.mock_analyzer_method.reset_mock()
-    self.model_diagnostics.predictive_accuracy_table()
+    model_diagnostics.predictive_accuracy_table()
     self.mock_analyzer_method.assert_called_once_with(
         selected_geos=None,
         selected_times=None,
@@ -133,8 +135,10 @@ class ModelDiagnosticsTest(parameterized.TestCase):
     )
 
   def test_predictive_accuracy_selected_geos_times_called_correctly(self):
+    # Uses a fresh instance so that no cached results are reused.
+    model_diagnostics = visualizer.ModelDiagnostics(meridian=self.meridian)
     self.mock_analyzer_method.reset_mock()
-    self.model_diagnostics.predictive_accuracy_table(
+    model_diagnostics.predictive_accuracy_table(
         selected_geos=["geo 1", "geo 2"],
         selected_times=["2021-02-22", "2021-03-01"],
     )
@@ -1560,26 +1564,25 @@ class MediaEffectsTest(parameterized.TestCase):
     )
 
   def test_media_effects_caching_done_correctly(self):
-    self.media_effects_kpi_type_revenue.response_curves_data(
+    # Uses a fresh instance and mocks so that no prior calls or cached results
+    # are counted.
+    media_effects = visualizer.MediaEffects(meridian=self.meridian_revenue)
+    self.mock_response_curves_method.reset_mock()
+    self.mock_adstock_decay_method.reset_mock()
+    self.mock_hill_curves_method.reset_mock()
+
+    media_effects.response_curves_data(
         selected_times=frozenset(["2021-02-22", "2021-03-01"])
     )
-    self.media_effects_kpi_type_revenue.response_curves_data(
+    media_effects.response_curves_data(
         selected_times=frozenset(["2021-02-22", "2021-03-01"])
     )  # Should be retrieved from cache instead of calling Analyzer's method.
     self.mock_response_curves_method.assert_called_once()
-    self.media_effects_kpi_type_revenue.adstock_decay_dataframe(
-        confidence_level=0.95
-    )
-    self.media_effects_kpi_type_revenue.adstock_decay_dataframe(
-        confidence_level=0.95
-    )
+    media_effects.adstock_decay_dataframe(confidence_level=0.95)
+    media_effects.adstock_decay_dataframe(confidence_level=0.95)
     self.mock_adstock_decay_method.assert_called_once()
-    self.media_effects_kpi_type_revenue.hill_curves_dataframe(
-        confidence_level=0.85
-    )
-    self.media_effects_kpi_type_revenue.hill_curves_dataframe(
-        confidence_level=0.85
-    )
+    media_effects.hill_curves_dataframe(confidence_level=0.85)
+    media_effects.hill_curves_dataframe(confidence_level=0.85)
     self.mock_hill_curves_method.assert_called_once()
 
   def test_hill_curves_dataframe_filters_none_channels(self):
