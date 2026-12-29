@@ -355,7 +355,7 @@ class AKS:
     ]
     par = np.ones(ncol, dtype=backend.np_float_dtype)
 
-    is_required = np.isin(knots, required_knots)  # pyrefly: ignore[bad-argument-type]
+    is_required = np.isin(knots, required_knots)  # pyrefly: ignore[bad-argument-type, no-matching-overload]
     # Setting weight to 1.0 penalizes the required knots according to
     # non-adpative ridge regression.
     w[is_required] = 1.0
@@ -397,7 +397,7 @@ class AKS:
         bic[index_penalty] = (
             np.log(nrow) * dim[index_penalty] + 2 * loglik[index_penalty]  # pyrefly: ignore[unsupported-operation]
         )
-        ebic[index_penalty] = bic[index_penalty] + 2 * np.log(
+        ebic[index_penalty] = bic[index_penalty] + 2 * np.log(  # pyrefly: ignore[unsupported-operation]
             backend.np_float_dtype(math.comb(ncol, design_mat.shape[1]))
         )
         index_penalty = index_penalty + 1

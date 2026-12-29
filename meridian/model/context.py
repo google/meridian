@@ -1541,7 +1541,7 @@ class ModelContext:
             f"Baseline geo '{self._model_spec.baseline_geo}' not found."
         )
       # Geos are unique, so index is a 1-element array.
-      return index[0]
+      return index[0]  # pyrefly: ignore[bad-return]
     else:
       return backend.argmax(self.population)
 

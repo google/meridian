@@ -3857,7 +3857,7 @@ class Analyzer:
         else []
     )
 
-    optimal_frequency = [freq_grid[i] for i in optimal_freq_idx]  # pyrefly: ignore[unsupported-operation]
+    optimal_frequency = [freq_grid[i] for i in optimal_freq_idx]  # pyrefly: ignore[bad-index, unsupported-operation]
     inputs = builder.build_unscaled_inputs(
         new_data=new_data,
         required_tensors_names=[
