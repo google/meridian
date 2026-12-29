@@ -543,7 +543,7 @@ class AnalyzerMediaOnlyTest(backend_test_utils.MeridianTestCase):
             media_spend=new_media_spend,
         )
     )
-    np.testing.assert_array_equal(np.isinf(mroi), np.full(mroi.shape, True))
+    np.testing.assert_array_equal(np.isinf(mroi), np.full(mroi.shape, True))  # pyrefly: ignore[no-matching-overload]
 
   def test_cpik_zero_media_spend_returns_zero(self):
     new_media_spend = backend.zeros_like(
@@ -1825,7 +1825,7 @@ class AnalyzerTest(backend_test_utils.MeridianTestCase):
     ):
       self.analyzer.incremental_outcome_xr(
           include_non_paid_channels=False,
-          selected_times=selected_times,
+          selected_times=selected_times,  # pyrefly: ignore[bad-argument-type]
           aggregate_geos=False,
           aggregate_times=False,
       )
@@ -4259,7 +4259,7 @@ class AnalyzerTest(backend_test_utils.MeridianTestCase):
         )
     )
 
-    np.testing.assert_array_equal(np.isinf(roi), np.full(roi.shape, True))
+    np.testing.assert_array_equal(np.isinf(roi), np.full(roi.shape, True))  # pyrefly: ignore[no-matching-overload]
 
   @parameterized.product(
       use_posterior=[False, True],
