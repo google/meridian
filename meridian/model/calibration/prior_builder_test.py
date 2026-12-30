@@ -1411,12 +1411,15 @@ class CalibrationBuilderTest(parameterized.TestCase):
     mock_geox_results = mock.create_autospec(
         geox_api.AnalysisResult, instance=True, spec_set=True
     )
-    with self.assertRaisesRegex(ValueError, "not found in the model"):
+    with self.assertRaisesRegex(
+        ValueError, "not found in the model's paid media or RF"
+    ):
       builder.with_meridian_geox_experiment_result(
           channel_name="Invalid_Channel",
           geox_results=mock_geox_results,
           experiment_kpi_types=constants.REVENUE,
       )
+    self.assertNotIn("Invalid_Channel", builder._container_by_channel)
 
   def test_geox_experiment_result_raises_import_error_when_geox_not_installed(
       self,
@@ -1426,11 +1429,16 @@ class CalibrationBuilderTest(parameterized.TestCase):
     mock_geox_results = mock.create_autospec(
         mock_geox_class, instance=True, spec_set=True
     )
-    with mock.patch.object(geox_adapter, "HAS_GEOX", False):
+    with (
+        mock.patch.object(geox_adapter, "HAS_GEOX", False),
+        mock.patch.object(geox_adapter, "geox_api", None),
+    ):
       with self.assertRaisesRegex(
           ImportError,
           "GeoX calibration is not available because the 'meridian_geox'"
-          " library is not installed.",
+          r" library is not"
+          r" installed.*`with_incrementality_experiment_result\(\)`"
+          " alternatively",
       ):
         builder.with_meridian_geox_experiment_result(
             channel_name="Search",
@@ -1492,6 +1500,64 @@ class CalibrationBuilderTest(parameterized.TestCase):
           experiment_start_dates="2026-01-01",
           experiment_end_dates="2026-01-10",
       )
+
+  @unittest.skipIf(not _HAS_GEOX, "meridian_geox is not installed")
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="revenue_model_non_revenue_experiment",
+          model_kpi=constants.REVENUE,
+          experiment_kpi_types=constants.NON_REVENUE,
+          expected_error_regex=(
+              "Experiment calibration for models with revenue as KPI and"
+              " experiments with non-revenue KPIs requires `revenue_per_kpi`"
+              " to be passed in `meridian.data.input_data.InputData`."
+          ),
+      ),
+      dict(
+          testcase_name="revenue_model_mixed_kpi_experiments",
+          model_kpi=constants.REVENUE,
+          experiment_kpi_types=[constants.REVENUE, constants.NON_REVENUE],
+          expected_error_regex=(
+              "Experiment calibration for models with revenue as KPI and"
+              " experiments with non-revenue KPIs requires `revenue_per_kpi`"
+              " to be passed in `meridian.data.input_data.InputData`."
+          ),
+      ),
+      dict(
+          testcase_name="non_revenue_model_revenue_experiment",
+          model_kpi=constants.NON_REVENUE,
+          experiment_kpi_types=constants.REVENUE,
+          expected_error_regex=(
+              "Experiment calibration for models where the outcome is not in"
+              " terms of revenue is not supported. Pass `revenue_per_kpi` in"
+              " `meridian.data.input_data.InputData`."
+          ),
+      ),
+  )
+  def test_geox_kpi_compatibility_missing_revenue_per_kpi_raises_error(
+      self,
+      model_kpi: str,
+      experiment_kpi_types: str | Sequence[str],
+      expected_error_regex: str,
+  ) -> None:
+    type(self.mock_input_data).kpi_type = mock.PropertyMock(
+        return_value=model_kpi
+    )
+    self.mock_input_data.revenue_per_kpi = None
+    builder = prior_builder.CalibrationBuilder(self.mock_input_data)
+    mock_res = _create_mock_geox_result()
+    geox_results = (
+        mock_res
+        if isinstance(experiment_kpi_types, str)
+        else [mock_res] * len(experiment_kpi_types)
+    )
+    with self.assertRaisesRegex(ValueError, expected_error_regex):
+      builder.with_meridian_geox_experiment_result(
+          channel_name="Search",
+          geox_results=geox_results,
+          experiment_kpi_types=experiment_kpi_types,
+      )
+    self.assertNotIn("Search", builder._container_by_channel)
 
   # ============================================================================
   # SECTION 6: Coercion Helpers Block (_coerce_*)
