@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import datetime
-import sys
 from typing import Any, TYPE_CHECKING, get_type_hints
 import unittest
 from unittest import mock
@@ -30,6 +29,7 @@ from meridian.data import input_data
 from meridian.data import time_coordinates
 from meridian.model import prior_distribution
 from meridian.model.calibration import base
+from meridian.model.calibration.adapters import test_utils as geox_test_utils
 
 if TYPE_CHECKING:
   # pylint: disable=g-import-not-at-top
@@ -39,59 +39,17 @@ if TYPE_CHECKING:
   # pylint: enable=g-import-not-at-top
   # pylint: enable=g-bad-import-order
   # pylint: enable=unused-import
-  _HAS_GEOX = True
 else:  # pylint: disable=unreachable
-  try:
-    # pylint: disable=g-import-not-at-top
-    # pylint: disable=g-bad-import-order
-    # pylint: disable=unused-import
-    from meridian_geox import api as geox_api
-    # pylint: enable=g-import-not-at-top
-    # pylint: enable=g-bad-import-order
-    # pylint: enable=unused-import
-    _HAS_GEOX = True
-  except ImportError:
+  geox_api = geox_test_utils.geox_api
+_HAS_GEOX = geox_test_utils.HAS_GEOX
 
-    class DummyContainer:
-
-      def __init__(self, **kwargs):
-        for k, v in kwargs.items():
-          setattr(self, k, v)
-
-    # pylint: disable=invalid-name
-    class GeoxApiModuleSpec:
-      Estimate = DummyContainer
-      DescriptiveMetrics = DummyContainer
-      AnalysisMetrics = DummyContainer
-      AnalysisConfig = DummyContainer
-      AnalysisResult = DummyContainer
-
-    # pylint: enable=invalid-name
-
-    mock_api = mock.create_autospec(
-        GeoxApiModuleSpec, instance=True, spec_set=True
-    )
-    mock_api.Estimate = DummyContainer
-    mock_api.DescriptiveMetrics = DummyContainer
-    mock_api.AnalysisMetrics = DummyContainer
-    mock_api.AnalysisConfig = DummyContainer
-    mock_api.AnalysisResult = DummyContainer
-
-    mock_parent = mock.MagicMock()
-    mock_parent.api = mock_api
-
-    sys.modules["meridian_geox"] = mock_parent
-    sys.modules["meridian_geox.api"] = mock_api
-    geox_api = mock_api
-    _HAS_GEOX = True
-
-# pylint: disable=g-import-not-at-top
+# pylint: disable=g-import-not-at-top,g-bad-import-order
 from meridian.model.calibration import constants as calibration_constants
 from meridian.model.calibration import experiments
 from meridian.model.calibration import prior_builder
 import meridian.model.calibration.adapters.meridian_geox as geox_adapter
 
-# pylint: enable=g-import-not-at-top
+# pylint: enable=g-import-not-at-top,g-bad-import-order
 import numpy as np
 import xarray as xr
 
@@ -128,6 +86,7 @@ def _create_mock_geox_result() -> geox_api.AnalysisResult:
   analysis_config = mock.create_autospec(
       geox_api.AnalysisConfig, instance=True, spec_set=True
   )
+  type(analysis_config).design = mock.PropertyMock(return_value=None)
   type(analysis_config).analysis_start_date = mock.PropertyMock(
       return_value=datetime.datetime(2026, 1, 1)
   )
@@ -689,6 +648,7 @@ class CalibrationBuilderTest(parameterized.TestCase):
     analysis_config = mock.create_autospec(
         geox_api.AnalysisConfig, instance=True, spec_set=True
     )
+    type(analysis_config).design = mock.PropertyMock(return_value=None)
     type(analysis_config).analysis_start_date = mock.PropertyMock(
         return_value=datetime.datetime(2026, 1, 1)
     )
@@ -1411,12 +1371,15 @@ class CalibrationBuilderTest(parameterized.TestCase):
     mock_geox_results = mock.create_autospec(
         geox_api.AnalysisResult, instance=True, spec_set=True
     )
-    with self.assertRaisesRegex(ValueError, "not found in the model"):
+    with self.assertRaisesRegex(
+        ValueError, "not found in the model's paid media or RF"
+    ):
       builder.with_meridian_geox_experiment_result(
           channel_name="Invalid_Channel",
           geox_results=mock_geox_results,
           experiment_kpi_types=constants.REVENUE,
       )
+    self.assertNotIn("Invalid_Channel", builder._container_by_channel)
 
   def test_geox_experiment_result_raises_import_error_when_geox_not_installed(
       self,
@@ -1426,11 +1389,16 @@ class CalibrationBuilderTest(parameterized.TestCase):
     mock_geox_results = mock.create_autospec(
         mock_geox_class, instance=True, spec_set=True
     )
-    with mock.patch.object(geox_adapter, "HAS_GEOX", False):
+    with (
+        mock.patch.object(geox_adapter, "HAS_GEOX", False),
+        mock.patch.object(geox_adapter, "geox_api", None),
+    ):
       with self.assertRaisesRegex(
           ImportError,
           "GeoX calibration is not available because the 'meridian_geox'"
-          " library is not installed.",
+          r" library is not"
+          r" installed.*`with_incrementality_experiment_result\(\)`"
+          " alternatively",
       ):
         builder.with_meridian_geox_experiment_result(
             channel_name="Search",
@@ -1492,6 +1460,64 @@ class CalibrationBuilderTest(parameterized.TestCase):
           experiment_start_dates="2026-01-01",
           experiment_end_dates="2026-01-10",
       )
+
+  @unittest.skipIf(not _HAS_GEOX, "meridian_geox is not installed")
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="revenue_model_non_revenue_experiment",
+          model_kpi=constants.REVENUE,
+          experiment_kpi_types=constants.NON_REVENUE,
+          expected_error_regex=(
+              "Experiment calibration for models with revenue as KPI and"
+              " experiments with non-revenue KPIs requires `revenue_per_kpi`"
+              " to be passed in `meridian.data.input_data.InputData`."
+          ),
+      ),
+      dict(
+          testcase_name="revenue_model_mixed_kpi_experiments",
+          model_kpi=constants.REVENUE,
+          experiment_kpi_types=[constants.REVENUE, constants.NON_REVENUE],
+          expected_error_regex=(
+              "Experiment calibration for models with revenue as KPI and"
+              " experiments with non-revenue KPIs requires `revenue_per_kpi`"
+              " to be passed in `meridian.data.input_data.InputData`."
+          ),
+      ),
+      dict(
+          testcase_name="non_revenue_model_revenue_experiment",
+          model_kpi=constants.NON_REVENUE,
+          experiment_kpi_types=constants.REVENUE,
+          expected_error_regex=(
+              "Experiment calibration for models where the outcome is not in"
+              " terms of revenue is not supported. Pass `revenue_per_kpi` in"
+              " `meridian.data.input_data.InputData`."
+          ),
+      ),
+  )
+  def test_geox_kpi_compatibility_missing_revenue_per_kpi_raises_error(
+      self,
+      model_kpi: str,
+      experiment_kpi_types: str | Sequence[str],
+      expected_error_regex: str,
+  ) -> None:
+    type(self.mock_input_data).kpi_type = mock.PropertyMock(
+        return_value=model_kpi
+    )
+    self.mock_input_data.revenue_per_kpi = None
+    builder = prior_builder.CalibrationBuilder(self.mock_input_data)
+    mock_res = _create_mock_geox_result()
+    geox_results = (
+        mock_res
+        if isinstance(experiment_kpi_types, str)
+        else [mock_res] * len(experiment_kpi_types)
+    )
+    with self.assertRaisesRegex(ValueError, expected_error_regex):
+      builder.with_meridian_geox_experiment_result(
+          channel_name="Search",
+          geox_results=geox_results,
+          experiment_kpi_types=experiment_kpi_types,
+      )
+    self.assertNotIn("Search", builder._container_by_channel)
 
   # ============================================================================
   # SECTION 6: Coercion Helpers Block (_coerce_*)
