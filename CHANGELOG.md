@@ -23,6 +23,13 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+*   Export standalone prior calibration experiment adjustment helpers
+    `calibration_plots.build_experiment_adjustment_data()` and
+    `calibration_plots.build_experiment_adjustment_grid()` (re-exporting
+    `build_experiment_adjustment_data` from `sampling_eda_engine`) so callers
+    can build per-channel experiment adjustment errorbar charts without running
+    a full `MeridianEDA` report.
+
 *   Raise an informative `ValueError` in `AKS.aspline()` when Automatic Knot
     Selection fails to converge across all penalty values within
     `max_iterations`, instead of failing later with an opaque NumPy shape or
